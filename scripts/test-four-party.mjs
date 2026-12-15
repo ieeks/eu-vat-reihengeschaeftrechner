@@ -62,11 +62,12 @@ function checkNormal(page) {
   assert.equal(engine().trianglePossible, false);
   assert.equal(engine().registrationRequired, true);
   assert.match(output(), /L2: Ruhende Lieferung in Ungarn/);
-  assert.match(output(), /Österreich \(B\) → .*Österreich \(C\)/);
-  assert.match(output(), /Österreich \(C\) → .*Ungarn \(D\)/);
-  assert.doesNotMatch(output(), /L2 ist die bewegte|IG-Lieferung aus Ungarn|Österreich \(B\) → .*Österreich \(B\)/);
+  assert.match(output(), /Österreich \(B\) → [^()]{1,28}Österreich \(C\)/);
+  assert.match(output(), /Österreich \(C\) → [^()]{1,28}Ungarn \(D\)/);
+  assert.doesNotMatch(output(), /L2 ist die bewegte|IG-Lieferung aus Ungarn|Österreich \(B\) → [^()]{1,28}Österreich \(B\)/);
   assert.doesNotMatch(clean(q('#tab-basis .decision-own-note + .decision-own-note')), /ATU\d|DE\d|Stkz\.\s*=\s*(AF|DH)/);
   assert.equal(q('#tab-basis .triangle-banner'), null);
+  assert.match(clean(q('#uidInlineGrid .uid-inline-field:last-child')), /HU-UID prüfen/);
 }
 
 const page = await open(legacy, stale);
@@ -155,4 +156,4 @@ smoke.w.runSmokeTests();
 assert.match(clean(smoke.q('#testSummary')), /Alle \d+ Lehrfall-Tests bestanden/);
 console.log(clean(smoke.q('#testSummary')));
 smoke.close();
-console.log('4P, UID, Rechnung, Quick-Start und Link-Roundtrips OK');
+console.log('4P, UID, Rechnung und Link-Roundtrips OK');

@@ -11769,6 +11769,7 @@ function setT(t) {
   setState({ transport: t, uidOverride: null, cUid: null });
   saveState();
   renderTransport();
+  renderUIDs();
   renderContextToggles();
   renderUidOverrideBlock();
   renderResult();
@@ -11826,6 +11827,7 @@ function renderTransport() {
 function setUidOverride(country) {
   setState({ uidOverride: country });
   saveState();
+  renderUIDs();
   renderContextToggles();
   renderUidOverrideBlock();
   // Nach Auswahl zuklappen
@@ -11944,7 +11946,13 @@ function renderUIDInline() {
 
   let buyerCode, sellerCode;
 
-  if (selectedUidOverride && vids[selectedUidOverride]) {
+  if (currentMode === 4 && departure !== destination && !isNonEU(departure) && !isNonEU(destination)) {
+    const eng = VATEngine.run(buildCtx());
+    const buy = eng.supplies.find(s => s.iAmTheBuyer);
+    const sell = eng.supplies.find(s => s.iAmTheSeller);
+    buyerCode = buy.isMoving ? selectedUidOverride || (has(destination) ? destination : home) : buy.placeOfSupply;
+    sellerCode = sell.triangleRC ? buyerCode : sell.placeOfSupply;
+  } else if (selectedUidOverride && vids[selectedUidOverride]) {
     buyerCode  = selectedUidOverride;
     sellerCode = selectedUidOverride;
   } else if (departure === destination) {
@@ -11972,7 +11980,7 @@ function renderUIDInline() {
     </div>
     <div class="uid-inline-field">
       <div class="uid-inline-label">Als Verkäufer (${sellerRole})</div>
-      <div class="uid-inline-val">${sellerUID || '—'}</div>
+      <div class="uid-inline-val">${sellerUID || (currentMode === 4 && sellerCode ? sellerCode + '-UID prüfen' : '—')}</div>
     </div>
   </div>`;
 }
@@ -11998,7 +12006,7 @@ function renderUIDs() {
   $('uidList').innerHTML = `<div class="uid-all-label">Kette — Parteien</div>` +
     countries.map((c,i) => {
       const isMe = i === meIdx;
-      const vid = vids[c];
+      const vid = isMe ? vids[c] : null;
       return `<div class="uid-all-item${isMe&&vid?' active-uid':''}">
         <span class="uid-all-country"><span style="font-size:0.9rem">${flag(c)}</span>${cn(c)}${isMe?` <strong style="color:var(--teal);font-size:0.58rem;">✦ ICH</strong>`:''}</span>
         ${vid ? `<span class="uid-all-val">${vid}</span>` : (isMe ? `<span class="uid-miss">Keine UID</span>` : `<span style="color:var(--tx-3);font-size:0.68rem;">Fremdpartei</span>`)}
@@ -12136,6 +12144,7 @@ function cUidOptions(seat, dest, value) {
 function setCUid(value) {
   setState({ cUid:value });
   saveState();
+  renderUIDs();
   renderResult();
 }
 
@@ -12151,7 +12160,7 @@ function renderContextToggles() {
       ? `<label class="qc-label" for="firstBuyerUid">B · UID gegenüber A</label>
          <select class="qc-select" id="firstBuyerUid" onchange="setUidOverride(this.value)">
            ${Object.keys(MY_VAT_IDS).filter(c => !isNonEU(c)).map(c =>
-             `<option value="${c}" ${(selectedUidOverride || ctx.companyHome) === c ? 'selected' : ''}>${c}-UID${c === ctx.companyHome ? ' · Sitzland' : ''}</option>`).join('')}
+             `<option value="${c}" ${(selectedUidOverride || (hasVat(dest) ? dest : ctx.companyHome)) === c ? 'selected' : ''}>${c}-UID${c === ctx.companyHome ? ' · Sitzland' : ''}</option>`).join('')}
          </select>` : '';
     const cUid = firstLeg && (mePosition === 2 || hasVat(dest))
       ? `<label class="qc-label" for="cUid">C · UID gegenüber B</label>
@@ -12542,7 +12551,7 @@ function buildCtx() {
 // Normalizes VATEngine supply objects — bridges iAmTheSeller/iAmTheBuyer → iAmSeller/iAmBuyer
 function classifySuppliesNorm(ctx, movingIdx) {
   const eng = VATEngine.run(ctx);
-  const raw = eng.supplies || VATEngine.classifySupplies(ctx, movingIdx);
+  const raw = eng.supplies?.length ? eng.supplies : VATEngine.classifySupplies(ctx, movingIdx);
   const isTriangle = eng.trianglePossible;
 
   return raw.map((s, idx) => {
