@@ -18,16 +18,17 @@ Wenn `usedUidCountry === s1` → Lieferant müsste L1 als Inlandslieferung behan
 | Variante | Parteien | Bedingung | deRecognized |
 |---|---|---|---|
 | **last3** | U2→U3→U4 | `movingIndex===1 && s4===dest && !bHasDestVat` | `true` |
-| **first3** | U1→U2→U3 | `movingIndex===0 && !bHasDestVat` | `false` (eugExtended) |
+| **first3** | U1→U2→U3 | `movingIndex===0 && !bHasDestVat && ctx.cUid===dest` | `false` (eugExtended) |
 
 - `last3`: Alle 3 Parteien in verschiedenen MS, U4 im dest
-- `first3`: U3 muss NICHT in dest sitzen (registriert sich erst dort)
+- Bei `first3` bleibt `s3` das Sitzland. `cUid=dest` bestätigt die für L2 verwendete Ziel-UID von C und die Registrierung von D im selben Land. Eine fehlende Angabe bleibt offen. `none` bzw. ein anderes UID-Land schließen die Vereinfachung aus.
+- Das Beispiel SE → AT → AT → HU wird mit `cUid=AT` ohne Vereinfachung berechnet. Mit `cUid=HU` kommt die Vereinfachung für L2 unter den weiteren Voraussetzungen in Betracht. L3 bleibt gesondert zu prüfen.
 - Primary = erstes `deRecognized`-Ergebnis || erstes Ergebnis überhaupt
 
 ## dreiecksOpportunity
-Berechnet in `buildKurzbeschreibung()`:
+Nur im 3P-Modus wird zusätzlich eine alternative eigene UID in `buildKurzbeschreibung()` geprüft.
 ```js
-!eng.trianglePossible && !vatIds[dest] && s2!==s4 && s1!==s4
+ctx.mode === 3 && !eng.trianglePossible && !vatIds[dest] && s2!==s4 && s1!==s4
 && movIdx===0 && s4===dest && hasAnyNonDestId && alle EU
 ```
 Zeigt „Dreiecksgeschäft möglich"-Banner in `buildDreiecksOpportunity()`.

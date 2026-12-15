@@ -1399,6 +1399,12 @@ const VATEngine = (() => {
     }
     const riskResult           = detectRegistrationRisk(ctx, classifiedSupplies, triangleResult);
 
+    // Kein AT-/DE-Standarderwerb als Ersatz für einen ungeklärten Erwerb
+    // im Bestimmungsland. Dieselbe Sperre gilt für alle Ausgabeansichten.
+    if (ctx.mode === 4 && movingIndex === 0 && riskResult.risks.some(r => r.type === 'ic-acquisition-no-reg')) {
+      classifiedSupplies[0].sapReview = `SAP-Kennzeichen für den Erwerb in ${ctx.nameOf(ctx.dest)} klären.`;
+    }
+
     return {
       movingSupply: {
         index: movingIndex, label:`L${movingIndex+1}`,
@@ -3455,7 +3461,7 @@ function buildDeliveryBox(num, from, to, isMoving, tax, myCode, dest, iAmBuyer, 
           // Nur anzeigen wenn ich an dieser Lieferung beteiligt bin
           const iAmSeller = partyRole ? partyRole === 'seller' : from === myHome;
           const iAmBuyerHere = partyRole ? partyRole === 'buyer' : to === myHome;
-          if (!iAmSeller && !iAmBuyerHere) return '';
+          if (tax.sapReview || (!iAmSeller && !iAmBuyerHere)) return '';
           const role = iAmSeller ? 'seller' : 'buyer';
           // Lieferort bestimmen — bei bewegter Lieferung = Abgangsland (= from dieser Strecke)
           const pos = placeOfSupply || (isMoving ? from : dest) || dest;
@@ -3785,7 +3791,7 @@ function buildDreiecks4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode, vari
   return html;
 }
 
-function buildNormal4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode) {
+function buildNormal4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode, supplies) {
   const deliveries = [{from:s1,to:s2,num:'L1'},{from:s2,to:s3,num:'L2'},{from:s3,to:s4,num:'L3'}];
   let html = '';
   deliveries.forEach((d, i) => {
@@ -3819,6 +3825,7 @@ function buildNormal4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode) {
     }
 
     const tax = computeTax(isMoving, d.from, d.to, dep, dest, numSig, boxCode);
+    tax.sapReview = supplies[i].sapReview;
     if (!iAmInvolved) tax.invoiceItems = [];
     if (!isMoving && iAmSeller && !boxCode) tax.invoiceItems = [];
     html += buildDeliveryBox(d.num, d.from, d.to, isMoving, tax, boxCode, dest, iAmBuyer, posOfSupply,
@@ -6806,10 +6813,11 @@ function buildKurzbeschreibung(ctx, eng, options = {}) {
         // Eigene bewegte Lieferung: Kennzeichen über Abgangsland (Land + UID-Hint = dep), damit
         // weder die Einkaufs-UID (Override) noch die Heimat einspringt (AF statt DH).
         const sellerMoving = s.iAmTheSeller && s.isMoving;
-        const badge = sellerMoving
+        const badge = s.sapReview ? '': sellerMoving
           ? sapBadge(ctx.dep, sapTreat, 'seller', ctx.dep)
           : sapBadge(pos, sapTreat, s.iAmTheSeller ? 'seller' : 'buyer', s.iAmTheBuyer ? uidCode : undefined);
         const lines = [];
+        if (s.sapReview) lines.push(`<div class="decision-own-line">${s.sapReview}</div>`);
         lines.push(`<div class="decision-own-line"><span class="decision-own-dot">•</span><span>${s.isMoving ? 'Bewegte' : 'Ruhende'} Lieferung ${flag(s.from)} ${cn(s.from)} → ${flag(s.to)} ${cn(s.to)}</span></div>`);
         if (ctx.mode === 4 && s.iAmTheSeller && s.needsRegistration && !dreiecks)
           lines.push(`<div class="decision-own-line">Vor Fakturierung ${pos}-Registrierung klären.</div>`);
@@ -7672,7 +7680,7 @@ function analyze() {
       html += `</div></div>`;
     } else {
       html += `<div class="detail-collapse" data-component="deliveryDetails"><div class="detail-collapse-hdr" onclick="this.classList.toggle('open');this.nextElementSibling.style.display=this.nextElementSibling.style.display==='none'?'':'none'">📦 Details pro Lieferung <span class="detail-toggle">▸</span></div><div class="detail-collapse-body">`;
-      html += buildNormal4Result(s1, s2, s3, s4, dep, dest, movingIndex, meCode);
+      html += buildNormal4Result(s1, s2, s3, s4, dep, dest, movingIndex, meCode, eng.supplies);
       html += `</div></div>`;
     }
 
@@ -7691,7 +7699,7 @@ function analyze() {
   }
 
   // ── SAP-Eingabe-Hint · Kunden-Steuerklasse (nur Experten-Modus, Prototyp v4.3) ──
-  if (expertMode) {
+  if (expertMode && !(ctx.mode === 4 && eng.supplies.some(s => s.sapReview))) {
     html += buildSapInputHint(dep, dest);
   }
 
@@ -12167,7 +12175,7 @@ function renderContextToggles() {
          <select class="qc-select" id="cUid" onchange="setCUid(this.value)">
            ${cUidOptions(s3, dest, selectedCUid)}
          </select>
-         <div class="sub">Für das Dreieck A → B → C müssen C und D in ${cn(dest)} registriert sein.</div>` : '';
+         <div class="sub">4P setzt einen Weiterverkauf von C an D voraus. Für das Dreieck A → B → C müssen C und D in ${cn(dest)} registriert sein.</div>` : '';
     el.innerHTML = ownUid || cUid ? `<div class="sec"><div class="sec-hdr">UID für diese Lieferung</div>
       <div class="qc-field" style="gap:6px;padding:8px 12px">${ownUid}${cUid}</div></div>` : '';
     return;
@@ -12808,7 +12816,7 @@ function renderFlowDiagram() {
     const treat = s.vatTreatment || 'domestic';
     const lbl = (treatLabel[treat]||((s)=>treat))(s);
     const col = treatColor[treat]||'var(--tx-2)';
-    const sap = isMe ? (() => {
+    const sap = isMe && !s.sapReview ? (() => {
       const home = COMPANIES[currentCompany].home;
       const lk = (treat==='ic-exempt'||treat==='ic-acquisition') ? home : (s.placeOfSupply||dest);
       return SAP_TAX_MAP[currentCompany]?.[lk]?.[treat];
@@ -12971,7 +12979,7 @@ function renderExpertBegrundung() {
     } else {
       const movL = `L${eng.movingIndex+1}`;
       const transporter = selectedTransport === 'supplier' ? `Lieferant (${cn(ctx.s1)})` : selectedTransport === 'customer' ? `Abnehmer (${cn(ctx.dest)})` : `Zwischenhändler (${coName})`;
-      transportSatz = `Die Warenbewegung wird der <strong>Lieferung ${movL} zugeordnet</strong> (bewegte Lieferung), da der Transport durch den ${transporter} veranlasst wird (${isAT ? '§ 3 Abs. 8 UStG AT' : '§ 3 Abs. 6a S. 2 UStG'} i.V.m. Art. 36a Abs. 1 MwStSystRL).`;
+      transportSatz = `Die Warenbewegung wird der <strong>Lieferung ${movL} zugeordnet</strong> (bewegte Lieferung), da der ${transporter} den Transport veranlasst (${isAT ? '§ 3 Abs. 8 UStG AT' : '§ 3 Abs. 6a S. 2 UStG'} i.V.m. Art. 36a Abs. 1 MwStSystRL).`;
     }
     paras.push(transportSatz);
   }
@@ -12995,7 +13003,7 @@ function renderExpertBegrundung() {
       }
     } else {
       const pos = s.placeOfSupply || (eng.movingIndex === 0 ? ctx.dest : ctx.dep);
-      satz += `Ruhende Lieferung. Lieferort: ${cn(pos)} gem. ${isAT ? '§ 3 Abs. 7 UStG AT' : '§ 3 Abs. 7 S. 1 UStG'}. `;
+      satz += `Ruhende Lieferung. Lieferort: ${cn(pos)} gem. ${ctx.mode === 4 ? 'Art. 31 MwStSystRL' : isAT ? '§ 3 Abs. 7 UStG AT' : '§ 3 Abs. 7 S. 1 UStG'}. `;
       if (s.triangleRC) {
         satz += `B fakturiert ohne gesonderte Umsatzsteuer. C schuldet die Steuer in ${cn(pos)} (Art. 197 MwStSystRL).`;
       } else if (ctx.mode === 4 && s.needsRegistration) {
@@ -13035,10 +13043,10 @@ function renderExpertBegrundung() {
 
   const sapRows = supplies.filter(s => s.iAmTheSeller || s.iAmTheBuyer).map((s,i) => {
     const eff = _sapEffectiveCountry(currentCompany, s.from, s.sapTreatment || s.vatTreatment, usedUid);
-    const map = SAP_TAX_MAP[currentCompany]?.[eff]?.[s.sapTreatment || s.vatTreatment];
+    const map = s.sapReview ? null : SAP_TAX_MAP[currentCompany]?.[eff]?.[s.sapTreatment || s.vatTreatment];
     const code = s.iAmTheSeller ? (map?.out||'—') : (map?.in||'—');
     const side = s.iAmTheSeller ? 'Ausgang' : 'Eingang';
-    return `<tr><td>L${s.index+1}: ${cn(s.from)} → ${cn(s.to)}</td><td>${side}</td><td style="font-family:var(--mono);color:var(--amber);font-weight:700">${code}</td><td>${map?.desc||'—'}</td></tr>`;
+    return `<tr><td>L${s.index+1}: ${cn(s.from)} → ${cn(s.to)}</td><td>${side}</td><td style="font-family:var(--mono);color:var(--amber);font-weight:700">${code}</td><td>${s.sapReview || map?.desc || '—'}</td></tr>`;
   }).join('');
 
   el.innerHTML = `<div class="begr-block fade">
@@ -13228,6 +13236,7 @@ function renderExpertInvoice() {
   // sapTreatment corrects for buyer-side ic-acquisition and Dreiecksgeschäft DH
   const sapTreat = s.sapTreatment || s.vatTreatment;
   const sap = (() => {
+    if (s.sapReview) return null;
     const home = COMPANIES[currentCompany].home;
     // For ic-exempt (seller) or ic-acquisition (buyer) or dreiecks correction → use home country
     const useHome = sapTreat === 'ic-exempt' || sapTreat === 'ic-acquisition';
@@ -13258,10 +13267,10 @@ function renderExpertInvoice() {
       <div class="inv-selector">${selBtns}</div>
     </div>
     <div class="inv-body"><div class="invoice-preview">
-      <div class="inv-company">${coName}</div>
-      <div class="inv-addr">${coCity}</div>
+      <div class="inv-company">${currentMode === 4 && s.iAmBuyer ? 'Lieferant aus ' + cn(s.from) : coName}</div>
+      <div class="inv-addr">${currentMode === 4 && s.iAmBuyer ? '' : coCity}</div>
       <div class="inv-to-lbl">Rechnungsempfänger</div>
-      <div class="inv-to">${customerName(s.to)} · ${cn(s.to)}</div>
+      <div class="inv-to">${currentMode === 4 && s.iAmBuyer ? coName : customerName(s.to)} · ${cn(s.to)}</div>
       <div class="inv-meta">
         <div class="inv-meta-item"><div class="inv-ml">Rechnungsnr.</div><div class="inv-mv">RE-2026-0001</div></div>
         <div class="inv-meta-item"><div class="inv-ml">Datum</div><div class="inv-mv">${new Date().toLocaleDateString('de-AT')}</div></div>
@@ -13280,7 +13289,7 @@ function renderExpertInvoice() {
       <div class="inv-ust-note">${ustNote}</div>
       <div class="inv-uid-row">
         <div class="inv-uid-item"><div class="iuk">Meine UID</div><div class="iuv">${myUid}</div></div>
-        <div class="inv-uid-item"><div class="iuk">Kunden-UID</div><div class="iuv">${s.triangleRC ? s.placeOfSupply + '-UID von C prüfen' : customerName(s.to) + ' UID'}</div></div>
+        <div class="inv-uid-item"><div class="iuk">${currentMode === 4 && s.iAmBuyer ? 'Lieferanten-UID' : 'Kunden-UID'}</div><div class="iuv">${currentMode === 4 && s.iAmBuyer ? s.from + '-UID prüfen' : s.triangleRC ? s.placeOfSupply + '-UID von C prüfen' : customerName(s.to) + ' UID'}</div></div>
         ${sap?`<div class="inv-uid-item"><div class="iuk">SAP Stkz.</div><div class="iuv" style="color:var(--amber)">${[sap.out?`Ausg: ${sap.out}`:'',sap.in?`Eing: ${sap.in}`:''].filter(Boolean).join(' · ')}</div></div>`:''}
       </div>
     </div></div>
@@ -13766,7 +13775,7 @@ function initialScenario() {
   setState({
     company, mode, mePos,
     transport: allowed.includes(transport) ? transport : 'supplier',
-    uidOverride: Object.hasOwn(vatIds, uid) ? uid : null,
+    uidOverride: Object.hasOwn(vatIds, uid) && (mode !== 4 || !isNonEU(uid)) ? uid : null,
     cUid: mode === 4 && countries.length && ['none', countries[2], countries[3]].includes(cUid)
       && (mePos === 2 || vatIds[countries[3]]) ? cUid : null,
   });
@@ -14173,7 +14182,9 @@ function _qcBox4(s, role, company, vatIds, home) {
       const e = SAP_TAX_MAP[company]?.[home]?.['ic-acquisition'];
       b.type='ig-erwerb'; b.title='Innergem. Erwerb (IG-Erwerb)';
       b.taxInfo='0 % — IG-Erwerb (Erwerbsteuer, netto 0)';
-      b.sapCode=e?.in||null; b.sapDesc=e?.desc||null;
+      b.sapCode=s.sapReview ? null : e?.in||null;
+      b.sapDesc=s.sapReview ? null : e?.desc||null;
+      b.sapNote=s.sapReview || null;
       b.reqs=[`UID ${company} (${_myUid(home)})`, `UID Lieferant (${s.from})`, 'Erwerbsbesteuerung + Vorsteuerabzug'];
     } else if (t === 'rc') {
       const e = SAP_TAX_MAP[company]?.[pos]?.['rc'] || SAP_TAX_MAP[company]?.[home]?.['rc'];

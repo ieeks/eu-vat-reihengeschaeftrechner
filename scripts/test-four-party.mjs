@@ -66,6 +66,8 @@ function checkNormal(page) {
   assert.match(output(), /Österreich \(C\) → [^()]{1,28}Ungarn \(D\)/);
   assert.doesNotMatch(output(), /L2 ist die bewegte|IG-Lieferung aus Ungarn|Österreich \(B\) → [^()]{1,28}Österreich \(B\)/);
   assert.doesNotMatch(clean(q('#tab-basis .decision-own-note + .decision-own-note')), /ATU\d|DE\d|Stkz\.\s*=\s*(AF|DH)/);
+  assert.match(output(), /SAP-Kennzeichen für den Erwerb in Ungarn klären/);
+  assert.doesNotMatch(output(), /Stkz\.[^a-z]{0,15}\b(?:VE|VH)\b/);
   assert.equal(q('#tab-basis .triangle-banner'), null);
   assert.match(clean(q('#uidInlineGrid .uid-inline-field:last-child')), /HU-UID prüfen/);
 }
@@ -88,6 +90,12 @@ await page.w.shareLink(); // clipboard fallback in JSDOM
 assert.equal(new URL(shared).searchParams.get('uid'), 'DE');
 assert.equal(new URL(shared).searchParams.get('cUid'), 'AT');
 assert.doesNotMatch(shared, /ATU\d|DE\d/);
+page.w.eval("Object.assign(qcState, {company:'EPROHA', mode:'4p', mePos:2, q4:['SE','AT','AT','HU'], transport:'supplier', cUid:null}); renderQuickCheck()");
+assert.equal(page.w.buildQuickCheck4().triangle, false);
+assert.equal(page.w.buildQuickCheck4().boxes[0].sapCode, null);
+page.change('qcCUid', 'HU');
+assert.equal(page.w.buildQuickCheck4().boxes[1].sapCode, 'AF');
+assert.equal(page.engine().trianglePossible, false); // Quick Check has separate inputs
 page.close();
 
 for (const saved of [undefined, stale]) {
