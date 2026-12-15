@@ -216,6 +216,7 @@ let MY_VAT_IDS        = COMPANIES['EPDE'].vatIds;
 let currentLang       = 'de';
 let selectedTransport = 'supplier';
 let selectedUidOverride = null;
+let selectedCUid = null; // 4P: UID-Land von C für L2, 'none' = keine Ziel-UID, null = offen
 let currentMode       = 3;
 let mePosition        = 2;
 let expertMode        = false;
@@ -1222,29 +1223,37 @@ const VATEngine = (() => {
     // Art. 141 lit. e: Transport durch letzten Abnehmer (U4/customer) → kein Dreiecksgeschäft
     if (transport === 'customer') return _noTriangle('Art. 141 lit. e: Transport durch Endabnehmer – Dreiecksgeschäft-Vereinfachung nicht anwendbar.');
     const results = [];
-    const bHasDestVat = !!vatIds[dest];
-
-    // UID-Land-Prüfung: Verwendet B (Zwischenhändler) die UID aus demselben Land wie A (Lieferant)?
-    // → Lieferant müsste L1 als Inlandslieferung behandeln → Dreiecksgeschäft nicht möglich
-    // Gilt für last3 (B=s2, Lieferant=s1) und first3 (B=s2, Lieferant=s1)
-    const usedUidCountry = uidOverride || companyHome;
+    // Bei first3 ist B Erwerber, C ist der Abnehmer. Bei Perspektive C
+    // gehören die Firmen-Stammdaten C, nicht B.
+    const firstLeg = movingIndex === 0;
+    const viewingC = firstLeg && ctx.mePosition === 3;
+    const bHasDestVat = !viewingC && !!vatIds[dest];
+    const usedUidCountry = viewingC ? s2 : uidOverride || companyHome;
     if (usedUidCountry === s1) return _noTriangle(
       `B verwendet ${ctx.nameOf(s1)}-UID — gleiches Land wie Lieferant A (${ctx.nameOf(s1)}). ` +
       `A muss L1 als Inlandslieferung mit ${ctx.nameOf(s1)}-MwSt fakturieren → ` +
-      `Dreiecksgeschäft-Vereinfachung nicht anwendbar. B sollte ${ctx.nameOf(companyHome)}-UID (Ansässigkeit) verwenden.`
+      'Für die Vereinfachung braucht B eine geeignete UID eines anderen Mitgliedstaats.'
     );
 
     // last3 (U2→U3→U4): letzte 3 Parteien bilden Dreieck — U4 ist Endabnehmer im dest
     // Bedingung: L2 bewegend (movingIndex=1), U4 sitzt in dest, B(=s2) hat keine dest-UID
     const last3 = s2!==s3 && s3!==s4 && s2!==s4 && movingIndex===1 && s4===dest && dest!==s2 && !bHasDestVat;
 
-    // first3 (U1→U2→U3): erste 3 Parteien bilden Dreieck — U3 ist RC-Empfänger, registriert sich in dest
-    // Bedingung: L1 bewegend (movingIndex=0), 3 verschiedene Länder, B(=s2) hat keine dest-UID
-    // NICHT s3===dest fordern — U3 sitzt typisch NICHT im Bestimmungsland (er registriert sich erst dort)
-    const first3 = s1!==s2 && s2!==s3 && s1!==s3 && movingIndex===0 && dest!==s2 && !bHasDestVat;
+    // EuG T-646/24, Art. 141 lit. c–e: C und sein Kunde D müssen im
+    // Bestimmungsland erfasst sein. Der Sitz von C ersetzt diese Angabe nie.
+    if (firstLeg) {
+      if (ctx.dep === dest || s4 !== dest || [ctx.dep, dest, usedUidCountry].some(c => !c || ctx.isNonEU(c)))
+        return _noTriangle('Für die Vereinfachung ist eine innergemeinschaftliche Warenbewegung erforderlich.');
+      if (dest === s2 || usedUidCountry === dest || bHasDestVat)
+        return _noTriangle(`B ist in ${ctx.nameOf(dest)} ansässig oder dort registriert. Der Rechner wendet die Vereinfachung hier vorsorglich nicht an.`);
+      if ((viewingC && !vatIds[dest]) || (ctx.cUid && ctx.cUid !== dest))
+        return _noTriangle(`Kein Dreiecksgeschäft A → B → C. C verwendet gegenüber B keine ${dest}-UID (Art. 141 lit. d MwStSystRL).`, 'c-uid-missing');
+      if (ctx.cUid !== dest)
+        return _noTriangle(`${dest}-UID von C und Registrierung von D in ${ctx.nameOf(dest)} prüfen. Bis zur Bestätigung rechnet der Rechner ohne Dreiecksgeschäft.`, 'c-uid-unknown');
+    }
 
     if (last3)  results.push({ type:'last3',  label:'last3 (U2→U3→U4)',  parties:{a:s2,b:s3,c:s4}, deRecognized:true,  eugExtended:false });
-    if (first3) results.push({ type:'first3', label:'first3 (U1→U2→U3)', parties:{a:s1,b:s2,c:s3}, deRecognized:false, eugExtended:true  });
+    if (firstLeg) results.push({ type:'first3', label:'first3 (U1→U2→U3)', parties:{a:s1,b:s2,c:s3}, beneficiary:viewingC ? s2 : companyHome, uidCountry:usedUidCountry, deRecognized:false, eugExtended:true  });
 
     if (!results.length) return _noTriangle(_explain4NoTriangle(ctx, movingIndex));
 
@@ -1285,17 +1294,11 @@ const VATEngine = (() => {
       const triangleMitigatesReg = triangleResult?.possible &&
         placeOfSupply === dest; // nur wenn Lieferort = dest (ruhend nach Bewegung)
       if (needsRegistration && iAmTheSeller && !isMoving && !triangleMitigatesReg) {
-        const isMovingBuyer = classifiedSupplies.some(s => s.isMoving && s.iAmTheBuyer);
-        const regMsg = isMovingBuyer
-          ? `<strong>Registrierungspflicht in ${ctx.nameOf(placeOfSupply)}!</strong><br>` +
-            `${label} ist die bewegte IG-Lieferung aus ${ctx.nameOf(placeOfSupply)} heraus – keine USt-ID vorhanden.<br>` +
-            `→ Steuerliche Registrierung in ${ctx.nameOf(placeOfSupply)} zwingend erforderlich (Art. 138 MwStSystRL).<br>` +
-            `→ Ohne ${ctx.nameOf(placeOfSupply)}-UID kann die IG-Steuerbefreiung nicht in Anspruch genommen werden.`
-          : `<strong>Registrierungspflicht in ${ctx.nameOf(placeOfSupply)} (${ctx.rateOf(placeOfSupply)}%)!</strong><br>` +
-            `${label}: Ruhende Lieferung in ${ctx.nameOf(placeOfSupply)} – keine USt-ID → Registrierung erforderlich.`;
+        const regMsg = `<strong>Registrierungspflicht in ${ctx.nameOf(placeOfSupply)} (${ctx.rateOf(placeOfSupply)}%)!</strong><br>` +
+          `${label}: Ruhende Lieferung in ${ctx.nameOf(placeOfSupply)} – keine USt-ID → Registrierung erforderlich.`;
         risks.push({ type:'registration-required', severity:'error', supply:label, country:placeOfSupply,
           message: regMsg,
-          legalBasis:'Art. 36 MwStSystRL' });
+          legalBasis:'Art. 31 MwStSystRL' });
       }
 
       // (B) IC acquisition in dest without registration — only if truly cross-border
@@ -1304,19 +1307,18 @@ const VATEngine = (() => {
           (triangleResult.primary?.beneficiary === companyHome || triangleResult.beneficiary === companyHome);
         if (!triangleMitigates) {
           risks.push({ type:'ic-acquisition-no-reg', severity:'error', supply:label, country:dest,
-            message:`${label}: IG-Erwerb in ${ctx.nameOf(dest)} (${ctx.rateOf(dest)}%), nicht registriert → Registrierung oder Dreiecksgeschäft (Art. 141 MwStSystRL).`,
+            message:`${label}: IG-Erwerb in ${ctx.nameOf(dest)} (${ctx.rateOf(dest)}%), nicht registriert → ${ctx.mode === 4 ? 'Registrierung erforderlich.' : 'Registrierung oder Dreiecksgeschäft (Art. 141 MwStSystRL).'}`,
             legalBasis:'Art. 20 MwStSystRL / § 1a UStG' });
         }
       }
 
       // (C) Art. 41 double-acquisition risk — only if truly cross-border
       if (isMoving && iAmTheBuyer && dep !== dest) {
-        const usedUidCountry = ctx.transport === 'middle' && ctx.uidOverride
-          ? ctx.uidOverride
-          : companyHome;
-        if (usedUidCountry && usedUidCountry !== dest && usedUidCountry !== dep && vatIds[usedUidCountry]) {
+        const usedUidCountry = (ctx.transport === 'middle' || (ctx.mode === 4 && ctx.mePosition === 2))
+          && ctx.uidOverride ? ctx.uidOverride : companyHome;
+        if (triangleResult?.primary?.type !== 'first3' && usedUidCountry && usedUidCountry !== dest && usedUidCountry !== dep && vatIds[usedUidCountry]) {
           risks.push({ type:'double-acquisition', severity:'warning', supply:label, country:dest,
-            message:`⚠ ${natLaw('3d')}: Andere UID (${usedUidCountry}) → Doppelerwerb-Risiko bis Nachweis der Besteuerung in ${ctx.nameOf(dest)}.`,
+            message:`⚠ ${ctx.mode === 4 ? 'Art. 41 MwStSystRL' : natLaw('3d')}: Andere UID (${usedUidCountry}) → Doppelerwerb-Risiko bis Nachweis der Besteuerung in ${ctx.nameOf(dest)}.`,
             legalBasis:`${natLaw('3d')} / EuGH C-696/20` });
         }
       }
@@ -1382,7 +1384,26 @@ const VATEngine = (() => {
     const { movingIndex }      = movingSupplyResult;
     const classifiedSupplies   = classifySupplies(ctx, movingIndex);
     const triangleResult       = detectTriangleTransaction(ctx, movingIndex);
+    // Die Vereinfachung erfasst ausschließlich B → C, nie die Weiterlieferung C → D.
+    if (triangleResult.primary?.type === 'first3') {
+      Object.assign(classifiedSupplies[1], {
+        triangleRC:true, vatTreatment:'rc', mwstRate:0, mustCharge:false, rcApplicable:true,
+        rcBlocked:false, rcBlockReason:null, needsRegistration:false,
+      });
+      // C ist bereits im Bestimmungsland erfasst. B's Stammdaten sagen
+      // nichts über die Anmeldung einer fremden L3 aus.
+      const last = classifiedSupplies[2];
+      if (!last.iAmTheSeller && last.needsRegistration) {
+        Object.assign(last, {vatTreatment:'domestic', needsRegistration:false, mustCharge:true});
+      }
+    }
     const riskResult           = detectRegistrationRisk(ctx, classifiedSupplies, triangleResult);
+
+    // Kein AT-/DE-Standarderwerb als Ersatz für einen ungeklärten Erwerb
+    // im Bestimmungsland. Dieselbe Sperre gilt für alle Ausgabeansichten.
+    if (ctx.mode === 4 && movingIndex === 0 && riskResult.risks.some(r => r.type === 'ic-acquisition-no-reg')) {
+      classifiedSupplies[0].sapReview = `SAP-Kennzeichen für den Erwerb in ${ctx.nameOf(ctx.dest)} klären.`;
+    }
 
     return {
       movingSupply: {
@@ -3362,7 +3383,7 @@ function computeTax(isMoving, from, to, dep, dest, num, myCode) {
   return { mwst, label, badgeClass, detail, hints, invoiceItems };
 }
 
-function buildDeliveryBox(num, from, to, isMoving, tax, myCode, dest, iAmBuyer, placeOfSupply) {
+function buildDeliveryBox(num, from, to, isMoving, tax, myCode, dest, iAmBuyer, placeOfSupply, partyRole) {
   let vatSuggestion = '';
   if (isMoving && !tax.isImportPurchase) {
     // Bewegte Lieferung: UID gegenüber Lieferant empfehlen
@@ -3438,9 +3459,9 @@ function buildDeliveryBox(num, from, to, isMoving, tax, myCode, dest, iAmBuyer, 
           const comp = currentCompany;
           const myHome = COMPANIES[comp].home;
           // Nur anzeigen wenn ich an dieser Lieferung beteiligt bin
-          const iAmSeller = from === myHome;
-          const iAmBuyerHere = to === myHome;
-          if (!iAmSeller && !iAmBuyerHere) return '';
+          const iAmSeller = partyRole ? partyRole === 'seller' : from === myHome;
+          const iAmBuyerHere = partyRole ? partyRole === 'buyer' : to === myHome;
+          if (tax.sapReview || (!iAmSeller && !iAmBuyerHere)) return '';
           const role = iAmSeller ? 'seller' : 'buyer';
           // Lieferort bestimmen — bei bewegter Lieferung = Abgangsland (= from dieser Strecke)
           const pos = placeOfSupply || (isMoving ? from : dest) || dest;
@@ -3671,28 +3692,11 @@ function buildNormal3Result(supplier, me, customer, departure, destination, movi
 //                            num-Signal: 'before'/'after' statt 1/2 für korrekte
 //                            Lieferort-Bestimmung der ruhenden Lieferungen
 // ═══════════════════════════════════════════════════════════════════════════════
-function buildDreiecks4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode) {
-  const dtype = (() => {
-    const last3 = s2!==s3&&s3!==s4&&s2!==s4&&movingIdx===1&&s4===dest&&dest!==s2&&!hasVat(dest);
-    const first3= s1!==s2&&s2!==s3&&s1!==s3&&movingIdx===0&&s3===dest&&dest!==s2&&!hasVat(dest);
-    const mid3  = s1!==s2&&s2!==s3&&s3!==s4&&movingIdx===1&&s3===dest&&s4===dest&&dest!==s2&&s3!==s4&&!hasVat(dest);
-    if (last3&&first3) return 'both';
-    if (last3&&mid3)   return 'last3_mid3';
-    if (last3)  return 'last3';
-    if (first3) return 'first3';
-    if (mid3)   return 'mid3';
-    return null;
-  })();
-
-  const isLast3  = dtype==='last3'||dtype==='both'||dtype==='last3_mid3';
-  const eugOnly  = dtype==='first3';
-  const isMid3   = dtype==='mid3'||dtype==='last3_mid3';
-  const bHasDestVat = hasVat(dest);
-
-  const typLabel = {
-    'last3':'✅ last3 (B→C→D) · DE anerkannt','first3':'⚠️ first3 (A→B→C) · DE noch nicht anerkannt',
-    'mid3':'⚠️ mid3 · DE noch nicht anerkannt','both':'✅ last3 + first3','last3_mid3':'✅ last3 + mid3',
-  }[dtype]||'?';
+function buildDreiecks4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode, variant) {
+  const isLast3 = variant.type === 'last3';
+  const eugOnly = variant.type === 'first3';
+  const bHasDestVat = mePosition === 2 && hasVat(dest);
+  const typLabel = isLast3 ? 'B → C → D · letzte drei Beteiligte' : 'A → B → C · erste drei Beteiligte';
 
   const condA = !bHasDestVat && dest!==s2;
 
@@ -3703,15 +3707,15 @@ function buildDreiecks4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode) {
     </div>
     <div class="triangle-body">
       ${isLast3 ? `Klassisches Dreieck (B,C,D). <strong>Keine Registrierung in ${cn(dest)} (${rate(dest)}%) erforderlich.</strong>` :
-        eugOnly ? `<strong>EuG T-646/24</strong>: first3 (A,B,C). <span style="color:var(--amber)">⚠️ DE-Verwaltungspraxis erkennt first3 noch nicht an.</span>` :
+        eugOnly ? `<strong>EuG T-646/24</strong>: C verwendet die ${dest}-UID gegenüber B. D ist ebenfalls in ${cn(dest)} registriert. <span style="color:var(--amber)">Nationale Anwendung prüfen.</span>` :
         `Dreieck (A,B,C); C und D beide in ${cn(dest)}. EuG T-646/24.`}
     </div>
     <div class="triangle-conditions">
       <div class="condition-item"><span>${condA?'✅':'❌'}</span><span><strong>Art. 141 lit. a:</strong> B nicht in ${cn(dest)} ${bHasDestVat?'✗ hat '+myVat(dest):'✓'}</span></div>
       <div class="condition-item"><span>✅</span><span><strong>Art. 141 lit. b:</strong> Erwerb für Weiterlieferung ✓</span></div>
       <div class="condition-item"><span>✅</span><span><strong>Art. 141 lit. c:</strong> Direktlieferung ${cn(dep)}→${cn(dest)} ✓</span></div>
-      <div class="condition-item"><span>✅</span><span><strong>Art. 141 lit. d:</strong> RC auf C/D ✓</span></div>
-      <div class="condition-item"><span>⚠️</span><span><strong>Art. 141 lit. e:</strong> ZM-Dreiecksgeschäft-Code – Pflicht!</span></div>
+      <div class="condition-item"><span>✅</span><span><strong>Art. 141 lit. d:</strong> ${isLast3?'D':'C'} ist in ${cn(dest)} erfasst.</span></div>
+      <div class="condition-item"><span>⚠️</span><span><strong>Art. 141 lit. e:</strong> Steuerschuld von ${isLast3?'D':'C'} auf der Rechnung angeben. ZM mit Dreieckskennzeichen erforderlich.</span></div>
     </div>
   </div>`;
 
@@ -3730,13 +3734,13 @@ function buildDreiecks4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode) {
     html += `<div class="delivery-box triangle-l1">
       <div class="delivery-header"><div class="delivery-title">L2: ${flag(s2)} ${cn(s2)} (B) · Du → ${flag(s3)} ${cn(s3)} (C) – Dreiecksgeschäft-Kern</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">${l2Moving?'<span class="badge badge-moving">⚡ Bewegte Lieferung</span>':'<span class="badge badge-resting">○ Ruhende Lieferung</span>'}<span class="badge badge-triangle">△ Art. 141</span><span class="rate-pill purple">0%</span></div></div>
-      <div class="delivery-detail"><strong>Du fakturierst an C: 0% MwSt</strong> – RC auf C (Art. 197 MwStSystRL).<br><br>
+      <div class="delivery-detail"><strong>Du fakturierst an C ohne gesonderte MwSt</strong> – RC auf C (Art. 197 MwStSystRL).<br><br>
         <span style="color:var(--red);font-weight:600;">⚡ Pflichtangaben (EuGH C-247/21 – nicht heilbar!):</span>
         <ul style="margin:6px 0 0 18px;font-size:0.75rem;line-height:2;">
-          <li>${natLaw('dreiecks.hint')} / Art. 141 MwStSystRL</li>
+          <li>${natLaw('dreiecks.hint', meCode)} / Art. 141 MwStSystRL</li>
           <li>„Übergang der Steuerschuld auf den Leistungsempfänger" (Art. 197)</li>
           <li>Deine USt-IdNr. (B): <strong>${meCode}</strong> – NICHT die ${cn(dest)}-UID!</li>
-          <li>USt-IdNr. von C: <strong>${cn(dest)}-UID</strong> (Bestimmungsland – nicht Heimat-UID!) – Pflicht!</li>
+          <li>USt-IdNr. von C: <strong>${cn(dest)}-UID</strong> (Bestimmungsland) – Pflicht!</li>
         </ul>
       </div>
       ${vatBox(meCode,'Deine USt-ID auf Rechnung an C')}
@@ -3752,39 +3756,42 @@ function buildDreiecks4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode) {
     html += `<div class="delivery-box triangle-l1">
       <div class="delivery-header"><div class="delivery-title">L2: ${flag(s2)} ${cn(s2)} (B) → ${flag(s3)} ${cn(s3)} (C) · Du – Du kaufst</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;"><span class="badge badge-triangle">△ Art. 141</span><span class="rate-pill purple">0%</span></div></div>
-      <div class="delivery-detail">Du (C) erhältst Rechnung 0% MwSt. Du bist Steuerschuldner (RC, Art. 197).<br>
+      <div class="delivery-detail">Du (C) erhältst eine Rechnung ohne ausgewiesene MwSt. Du bist Steuerschuldner (RC, Art. 197).<br>
         Prüfe B's Rechnung auf Pflichtangaben (Dreiecksgeschäft-Hinweis, Steuerschuldübergang).</div>
       ${vatBox(hasVat(dest)?dest:meCode,'Deine USt-ID gegenüber B')}
       ${checklist(invIG(dest,dest))}
     </div>`;
   }
 
-  const l3Tax = computeTax(false, s3, s4, dep, dest, 'after', mePosition===3?meCode:s3);
+  const l3Tax = eugOnly && mePosition === 2
+    ? { badgeClass:'badge-resting', label:'Inlandslieferung', mwst:`${rate(dest)}% (Regelsatz)`,
+        detail:`Lieferort ${cn(dest)}. Die Vereinfachung gilt nur für L2. Nationale Sonderregeln für L3 prüfen.` }
+    : computeTax(false, s3, s4, dep, dest, 'after', mePosition===3?meCode:s3);
   const l3IsMeC = mePosition===3;
   html += `<div class="delivery-box triangle-l2">
     <div class="delivery-header"><div class="delivery-title">L3: ${flag(s3)} ${cn(s3)} (C)${l3IsMeC?' · Du':''} → ${flag(s4)} ${cn(s4)} (D)</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;"><span class="badge badge-resting">○ Ruhende Lieferung</span><span class="badge ${l3Tax.badgeClass}">${l3Tax.label}</span></div></div>
     <div class="delivery-detail">${l3IsMeC?`<strong>Du fakturierst an D: ${l3Tax.mwst}</strong><br>${l3Tax.detail}`:`C fakturiert an D: ${l3Tax.mwst}<br>${l3Tax.detail}`}</div>
-    ${l3IsMeC?vatBox(meCode,'Deine USt-ID'):''}
+    ${l3IsMeC?vatBox(eugOnly ? dest : meCode,'Deine USt-ID'):''}
     ${l3IsMeC?checklist(l3Tax.invoiceItems):''}
   </div>`;
 
   html += `<div class="hints">
     ${rH({type:'purple',icon:'⚖️',text:'EuG T-646/24: Vereinfachung bei 4 Beteiligten möglich. Physischer Empfang nicht erforderlich – rechtliche Verfügungsmacht genügt.'})}
-    ${eugOnly||isMid3?rH({type:'warn',icon:'🇩🇪',text:'DE-Verwaltungspraxis (Abschn. 25b.2 UStAE) erkennt only last3 an. EuG T-646/24 noch nicht in UStAE umgesetzt. Nicht-finale Bescheide anfechten!'}):''}
+    ${eugOnly?rH({type:'warn',icon:'🇩🇪',text:'Bei deutscher UID die Verwaltungspraxis für die letzten drei Beteiligten prüfen (Abschn. 25b.1 UStAE).'}):''}
     ${isLast3&&!eugOnly?rH({type:'ok',icon:'✅',text:'last3 – von DE-Finanzverwaltung anerkannt (Abschn. 25b UStAE).'}):''}
     ${rH({type:'warn',icon:'🚨',text:'Luxury Trust (EuGH C-247/21): Fehlende Pflichtangaben auf Rechnung B→C = materieller Mangel – keine rückwirkende Heilung!'})}
     ${rH({type:'warn',icon:'🚫',text:'Betrugsausschluss (§ 25f UStG): Vereinfachung entfällt bei Kenntnis von MwSt-Betrug. VIES-Prüfung und TCMS dokumentieren!'})}
-    ${rH({type:'info',icon:'📋',text:'ZM-Pflicht B: Dreiecksgeschäft-Code (§ 18a Abs. 7 S. 1 Nr. 4 UStG). Verspätete ZM = formeller Mangel (EuGH C-580/16). Fehlende RC-Rechnung = materieller Mangel!'})}
-    ${rH({type:'ok',icon:'🎯',text:`Ergebnis: B (${cn(s2)}) braucht KEINE Registrierung in ${cn(dest)} (${rate(dest)}%). C übernimmt Steuerschuld im Bestimmungsland.`})}
+    ${rH({type:'info',icon:'📋',text:`Bei Anwendung der Vereinfachung die Lieferung in der ZM mit Dreieckskennzeichen melden (Art. 265 MwStSystRL).`})}
+    ${rH({type:'ok',icon:'🎯',text:`Ergebnis: Bei erfüllten Voraussetzungen braucht B (${cn(s2)}) keine Registrierung in ${cn(dest)} (${rate(dest)}%). C übernimmt Steuerschuld im Bestimmungsland.`})}
     ${rH({type:'warn',icon:'🔑',text:`Voraussetzung: C muss im Bestimmungsland (${cn(dest)}) registriert sein und gegenüber B mit <strong>${cn(dest)}-UID</strong> auftreten. Fehlt diese Registrierung, entfällt die Vereinfachung – B muss sich dann selbst in ${cn(dest)} registrieren. Die ${cn(dest)}-UID von C muss auf der Rechnung B→C erscheinen!`})}
-    ${rH({type:'warn',icon:'🌍',text:`Länder-Risiko: Nicht alle EU-Mitgliedstaaten erkennen die Vereinfachung für 4-gliedrige Reihengeschäfte an. AT: anwendbar (Art. 25 Abs. 1+3 UStG, AbgÄG 2022, UStR Rz 4295). DE: nur last3. Landesrecht des Bestimmungslands (${cn(dest)}) vor Abschluss prüfen!`})}
+    ${rH({type:'warn',icon:'🌍',text:`Länder-Risiko: Nicht alle EU-Mitgliedstaaten erkennen die Vereinfachung für 4-gliedrige Reihengeschäfte an. AT: anwendbar (Art. 25 Abs. 1+3 UStG, AbgÄG 2022, UStR Rz 4291). DE: nur last3. Landesrecht des Bestimmungslands (${cn(dest)}) vor Abschluss prüfen!`})}
   </div>`;
 
   return html;
 }
 
-function buildNormal4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode) {
+function buildNormal4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode, supplies) {
   const deliveries = [{from:s1,to:s2,num:'L1'},{from:s2,to:s3,num:'L2'},{from:s3,to:s4,num:'L3'}];
   let html = '';
   deliveries.forEach((d, i) => {
@@ -3804,21 +3811,25 @@ function buildNormal4Result(s1, s2, s3, s4, dep, dest, movingIdx, meCode) {
     if (iAmInvolved) {
       if (isMoving && iAmBuyer) {
         // Bewegte Lieferung, ich bin Käufer → dest-UID für IG-Erwerb (wenn vorhanden)
-        boxCode = myVat(dest) ? dest : meCode;
+        boxCode = selectedUidOverride || (myVat(dest) ? dest : meCode);
       } else if (isMoving && iAmSeller) {
         // Bewegte Lieferung, ich bin Verkäufer → dep-UID (IG-Lieferung aus dep heraus)
         boxCode = myVat(dep) ? dep : meCode;
       } else if (!isMoving && iAmSeller) {
         // Ruhende Lieferung, ich bin Verkäufer → UID im Lieferort
-        boxCode = myVat(posOfSupply) ? posOfSupply : meCode;
+        boxCode = myVat(posOfSupply) ? posOfSupply : null;
       } else if (!isMoving && iAmBuyer) {
         // Ruhende Lieferung, ich bin Käufer → UID im Lieferort (für Vorsteuer)
-        boxCode = myVat(posOfSupply) ? posOfSupply : meCode;
+        boxCode = myVat(posOfSupply) ? posOfSupply : null;
       }
     }
 
     const tax = computeTax(isMoving, d.from, d.to, dep, dest, numSig, boxCode);
-    html += buildDeliveryBox(d.num, d.from, d.to, isMoving, tax, boxCode, dest, iAmBuyer && !isMoving, posOfSupply);
+    tax.sapReview = supplies[i].sapReview;
+    if (!iAmInvolved) tax.invoiceItems = [];
+    if (!isMoving && iAmSeller && !boxCode) tax.invoiceItems = [];
+    html += buildDeliveryBox(d.num, d.from, d.to, isMoving, tax, boxCode, dest, iAmBuyer, posOfSupply,
+      iAmSeller ? 'seller' : iAmBuyer ? 'buyer' : 'other');
   });
 
   // Registrierungspflichten zusammenfassen
@@ -4067,6 +4078,7 @@ function buildVATContext() {
     dep: document.getElementById('dep').value,
     dest:document.getElementById('dest').value,
     transport: selectedTransport,
+    cUid: selectedCUid,
     uidOverride: selectedUidOverride,   // Manuell gewählte UID für Quick Fix (Art. 36a lit. a/b)
     mode,
     mePosition,
@@ -6302,9 +6314,35 @@ function buildGBExportBanner(ctx, eng) {
 //    ctx        – VATContext (für Länderinformationen)
 //    mode       – 3 oder 4 Parteien
 // ═══════════════════════════════════════════════════════════════════════════════
+// 4P, L1 bewegt: A meldet die ig. Lieferung. B hat den Erwerb und
+// die nachfolgende ruhende Lieferung. C ist bei first3 Steuerschuldner.
+function fourPartyReporting(ctx, eng) {
+  const { dest, mePosition, companyHome, uidOverride } = ctx;
+  const triangle = eng.triangle.primary?.type === 'first3';
+  const uid = uidOverride || companyHome;
+  const buyer = mePosition === 2;
+  const acquisition = triangle
+    ? `B prüft die Voraussetzungen nach Art. 42 und 141 MwStSystRL. C schuldet die Steuer auf L2 in ${cn(dest)} (Art. 197).`
+    : `B muss den ig. Erwerb in ${cn(dest)} erklären und L2 dort nach lokalem Recht abrechnen.`;
+  const report = buyer && triangle
+    ? `B meldet L2 in ${cn(uid)} mit Dreieckskennzeichen, Bemessungsgrundlage und ${dest}-UID von C.`
+    : `Keine Dreiecksmeldung für ${buyer ? 'B' : 'C'}. A meldet die ig. Lieferung L1.`;
+  return `<div class="melde-block fade" data-component="buildMeldepflichten">
+    <div class="melde-hdr">Meldepflichten · ${buyer ? 'B' : 'C'}</div>
+    <div class="melde-grid">
+      <div class="melde-item"><span class="mi-type mi-uva">USt</span>
+        <div class="mi-detail">${acquisition} ${buyer ? '' : `C prüft L3 als Inlandslieferung in ${cn(dest)}.`}</div></div>
+      <div class="melde-item"><span class="mi-type mi-zm">ZM</span><div class="mi-detail">${report}</div></div>
+      <div class="melde-item"><span class="mi-type mi-int">Intrastat</span>
+        <div class="mi-detail">Warenweg ${ctx.dep} → ${dest}. Meldepflichtige und nationale Schwellen prüfen.</div></div>
+    </div></div>`;
+}
+
 function buildMeldepflichten(ctx, engResult) {
   // In v4: only show in expert mode (Meldepflichten tab handles this)
   if (typeof expertMode !== 'undefined' && !expertMode) return '';
+  if (ctx.mode === 4 && engResult.movingIndex === 0 && ctx.dep !== ctx.dest && !isNonEU(ctx.dep) && !isNonEU(ctx.dest))
+    return fourPartyReporting(ctx, engResult);
   const { dep, dest, s1, s2, s4, mode } = ctx;
   const comp = COMPANIES[currentCompany];
   const home = comp.home;
@@ -6477,6 +6515,7 @@ function buildMeldepflichten(ctx, engResult) {
 function getTriangulationReason(result) {
   const { ctx, eng, options = {} } = result;
   if (!ctx || !eng) return 'Die Voraussetzungen für die Dreiecksgeschäfts-Vereinfachung sind in dieser Konstellation nicht erfüllt.';
+  if (ctx.mode === 4) return eng.triangle?.reason || 'Die Voraussetzungen nach Art. 141 sind nicht erfüllt.';
   if (ctx.mode !== 3) return 'Die Vereinfachung ist nur im 3-Parteien-Reihengeschäft vorgesehen.';
   if ([ctx.s1, ctx.s2, ctx.s4].some(c => isNonEU(c))) return 'An dem Geschäft ist ein Drittland beteiligt.';
   if (ctx.dep === ctx.dest) return 'Abgangsland und Bestimmungsland sind identisch.';
@@ -6619,14 +6658,14 @@ function buildTrafficStatus(ctx, eng, options = {}) {
         return `<div style="display:flex;gap:8px;align-items:baseline;margin-top:6px;">
           <span style="color:var(--red);flex-shrink:0;">🚨</span>
           <span><strong>Registrierungspflicht in ${cn(r.country)} (${rate(r.country)}%)</strong>
-          — ohne ${cn(r.country)}-UID keine IG-Steuerbefreiung möglich.</span>
+          — ${r.supply} ist eine ruhende Lieferung in ${cn(r.country)}.</span>
         </div>`;
       }
       if (r.type === 'ic-acquisition-no-reg') {
         return `<div style="display:flex;gap:8px;align-items:baseline;margin-top:6px;">
           <span style="color:var(--red);flex-shrink:0;">🚨</span>
           <span><strong>IG-Erwerb in ${cn(r.country)} (${rate(r.country)}%)</strong>
-          ohne UID — Registrierung oder Dreiecksgeschäft erforderlich.</span>
+          ohne UID — ${ctx.mode === 4 ? 'Registrierung erforderlich.' : 'Registrierung oder Dreiecksgeschäft erforderlich.'}</span>
         </div>`;
       }
       if (r.type === 'resting-buyer-no-uid') {
@@ -6656,8 +6695,10 @@ function buildTrafficStatus(ctx, eng, options = {}) {
     return `<div class="traffic-status traffic-status-green" data-component="trafficStatus">
       <div class="traffic-status-light"></div>
       <div>
-        <div class="traffic-status-title">Kein Problem</div>
-        <div class="traffic-status-body">Das Reihengeschäft ist für dich in dieser Konstellation möglich. Zusätzlich greift die Dreiecksgeschäfts-Vereinfachung; eine Registrierung im Bestimmungsland ist nicht erforderlich.</div>
+        <div class="traffic-status-title">${ctx.mode === 4 ? 'Dreiecksgeschäft unter Voraussetzungen' : 'Kein Problem'}</div>
+        <div class="traffic-status-body">${eng.triangle.primary?.type === 'first3'
+          ? `B kann die Vereinfachung für L2 nutzen, wenn C die ${ctx.dest}-UID verwendet, D dort registriert ist und die Rechnungs- und Meldepflichten erfüllt sind. Nationale Anwendung in ${cn(ctx.dest)} prüfen.`
+          : 'Das Reihengeschäft ist für dich in dieser Konstellation möglich. Zusätzlich greift die Dreiecksgeschäfts-Vereinfachung. Eine Registrierung im Bestimmungsland ist nicht erforderlich.'}</div>
       </div>
     </div>`;
   }
@@ -6686,7 +6727,7 @@ function buildKurzbeschreibung(ctx, eng, options = {}) {
   const isAT     = COMPANIES[currentCompany].home === 'AT';
   const hasAnyNonDestId = Object.keys(MY_VAT_IDS).some(c => c !== ctx.dest);
   const movIdx = eng.movingIndex;
-  const dreiecksOpportunity = !eng.trianglePossible && !ctx.vatIds?.[ctx.dest] &&
+  const dreiecksOpportunity = ctx.mode === 3 && !eng.trianglePossible && !ctx.vatIds?.[ctx.dest] &&
     ctx.s2 !== ctx.s4 && ctx.s1 !== ctx.s4 && movIdx === 0 && ctx.s4 === ctx.dest && hasAnyNonDestId &&
     !isNonEU(ctx.s1) && !isNonEU(ctx.s2) && !isNonEU(ctx.s4);
   const dreiecks = eng.trianglePossible || (dreiecksOpportunity && !!selectedUidOverride);
@@ -6735,7 +6776,7 @@ function buildKurzbeschreibung(ctx, eng, options = {}) {
     }
     return uniqRefs(remainingSupplies.map(s => {
       const pos = s.placeOfSupply || (movIdx === 0 ? ctx.dest : ctx.dep);
-      if (dreiecks && s.iAmTheSeller) return natLaw('dreiecks');
+      if (dreiecks && s.index === movIdx + 1 && s.iAmTheSeller) return natLaw('dreiecks');
       if (s.vatTreatment === 'rc') return natLaw('rc');
       return `${isAT ? '§ 3 Abs. 7 UStG AT' : '§ 3 Abs. 7 UStG'} · ${cn(pos)}`;
     }));
@@ -6749,6 +6790,7 @@ function buildKurzbeschreibung(ctx, eng, options = {}) {
     // Keine Abgangsland-UID → keine UID (Registrierung nötig), kein Heimat-Fallback
     // (vat-knowledge/plants_abroad/README.md Punkt 5).
     if (s.iAmTheSeller && s.isMoving) return myVat(ctx.dep) ? ctx.dep : null;
+    if (ctx.mode === 4 && !s.isMoving && !s.triangleRC && !dreiecks) return myVat(pos) ? pos : null;
     if (selectedUidOverride && MY_VAT_IDS[selectedUidOverride]) return selectedUidOverride;
     if (s.iAmTheBuyer && s.isMoving) return myVat(ctx.dest) ? ctx.dest : COMPANIES[currentCompany].home;
     if (s.iAmTheSeller && s.isMoving) return myVat(ctx.dep) ? ctx.dep : COMPANIES[currentCompany].home;
@@ -6764,18 +6806,21 @@ function buildKurzbeschreibung(ctx, eng, options = {}) {
         const pos = s.placeOfSupply || (s.isMoving ? ctx.dep : ctx.dest);
         let sapTreat = s.vatTreatment;
         if (s.iAmTheBuyer && s.isMoving && s.vatTreatment === 'ic-exempt') sapTreat = 'ic-acquisition';
-        if (dreiecks && s.iAmTheSeller && !s.isMoving) sapTreat = 'ic-exempt';
+        if (dreiecks && s.index === movIdx + 1 && s.iAmTheSeller && !s.isMoving) sapTreat = 'ic-exempt';
         if (dreiecks && s.iAmTheBuyer && s.isMoving) sapTreat = 'ic-acquisition';
         const uidCode = formatOwnUidCode(s);
         const uid = MY_VAT_IDS[uidCode];
         // Eigene bewegte Lieferung: Kennzeichen über Abgangsland (Land + UID-Hint = dep), damit
         // weder die Einkaufs-UID (Override) noch die Heimat einspringt (AF statt DH).
         const sellerMoving = s.iAmTheSeller && s.isMoving;
-        const badge = sellerMoving
+        const badge = s.sapReview ? '': sellerMoving
           ? sapBadge(ctx.dep, sapTreat, 'seller', ctx.dep)
           : sapBadge(pos, sapTreat, s.iAmTheSeller ? 'seller' : 'buyer', s.iAmTheBuyer ? uidCode : undefined);
         const lines = [];
+        if (s.sapReview) lines.push(`<div class="decision-own-line">${s.sapReview}</div>`);
         lines.push(`<div class="decision-own-line"><span class="decision-own-dot">•</span><span>${s.isMoving ? 'Bewegte' : 'Ruhende'} Lieferung ${flag(s.from)} ${cn(s.from)} → ${flag(s.to)} ${cn(s.to)}</span></div>`);
+        if (ctx.mode === 4 && s.iAmTheSeller && s.needsRegistration && !dreiecks)
+          lines.push(`<div class="decision-own-line">Vor Fakturierung ${pos}-Registrierung klären.</div>`);
         if (badge) lines.push(`<div class="decision-own-line"><span class="decision-own-dot">⚙</span><span>${badge}</span></div>`);
         if (uid) {
           const uidLabel = s.iAmTheBuyer
@@ -6846,12 +6891,12 @@ function buildKurzbeschreibung(ctx, eng, options = {}) {
   const restText = remainingSupplies.length
     ? remainingSupplies.map((s, i) => {
         const pos = s.placeOfSupply || (movIdx === 0 ? ctx.dest : ctx.dep);
-        const fromIdx = ctx.parties.indexOf(s.from);
-        const toIdx   = ctx.parties.indexOf(s.to);
+        const fromIdx = s.index;
+        const toIdx = fromIdx + 1;
         const fromLbl = fromIdx >= 0 ? ` (${PL(fromIdx)})` : '';
         const toLbl   = toIdx   >= 0 ? ` (${PL(toIdx)})`   : '';
         const intro = `Die Lieferung ${flag(s.from)} ${cn(s.from)}${fromLbl} → ${flag(s.to)} ${cn(s.to)}${toLbl} ist eine ruhende Lieferung.`;
-        if (dreiecks && s.iAmTheSeller) {
+        if (s.triangleRC || (dreiecks && s.iAmTheSeller && s.index === movIdx + 1)) {
           return `${intro} Ort der Lieferung ist <strong>${cn(pos)}</strong>; aufgrund der Dreiecksgeschäftsvereinfachung erfolgt die Besteuerung dort über Reverse Charge.`;
         }
         if (s.vatTreatment === 'rc') {
@@ -6936,7 +6981,8 @@ function buildKurzbeschreibung(ctx, eng, options = {}) {
     const items = [
       {
         label: 'Bewegte Lieferung',
-        value: `${flag(movingSupply.from)} ${cn(movingSupply.from)} → ${flag(movingSupply.to)} ${cn(movingSupply.to)}`,
+        value: ctx.mode === 4 ? `L${movIdx+1} · ${PL(movIdx)} → ${PL(movIdx+1)} · Ware ${ctx.dep} → ${ctx.dest}`
+          : `${flag(movingSupply.from)} ${cn(movingSupply.from)} → ${flag(movingSupply.to)} ${cn(movingSupply.to)}`,
       },
     ];
 
@@ -6949,7 +6995,7 @@ function buildKurzbeschreibung(ctx, eng, options = {}) {
     } else if (dreiecks) {
       items.push({
         label: 'Registrierung',
-        value: `Keine Registrierung im Bestimmungsland erforderlich`,
+        value: `${eng.triangle.primary?.type === 'first3' ? 'B benötigt bei erfüllten Voraussetzungen keine zusätzliche Registrierung im Bestimmungsland.' : 'Keine Registrierung im Bestimmungsland erforderlich'}`,
         ok: true,
       });
     } else {
@@ -7316,7 +7362,7 @@ function analyze() {
   let engRiskHtml = '';
   // dreiecksOpportunity mit gewählter UID → Registrierungspflicht ebenfalls neutralisiert
   const _hasAnyNonDestId = Object.keys(MY_VAT_IDS).some(c => c !== ctx.dest && !isNonEU(c));
-  const _dreiecksOpp = !eng.trianglePossible && !hasVat(ctx.dest) &&
+  const _dreiecksOpp = ctx.mode === 3 && !eng.trianglePossible && !hasVat(ctx.dest) &&
     ctx.s2 !== ctx.s4 && ctx.s1 !== ctx.s4 && eng.movingIndex === 0 &&
     ctx.s4 === ctx.dest && _hasAnyNonDestId &&
     !isNonEU(ctx.s1) && !isNonEU(ctx.s2) && !isNonEU(ctx.s4);
@@ -7531,6 +7577,9 @@ function analyze() {
     ];
 
     html = engRegHtml ? `<div class="hints reg-warnings" style="margin-bottom:12px;">${engRegHtml}</div>` : '';
+    if (!dreiecks && movingIndex === 0 && eng.triangle.reason) {
+      html += rH({ type:'orange', icon:'ℹ️', text:eng.triangle.reason });
+    }
     html += buildFlowDiagram(parties, movingIndex, dep, dest, dreiecks, dreiecks?1:-1, dreiecks?2:-1);
     html += buildKurzbeschreibung(ctx, eng, {
       hasBlockingRegistrationRisk: !!engRegHtml,
@@ -7626,11 +7675,12 @@ function analyze() {
 
     if (dreiecks) {
       html += `<div class="detail-collapse" data-component="deliveryDetails"><div class="detail-collapse-hdr" onclick="this.classList.toggle('open');this.nextElementSibling.style.display=this.nextElementSibling.style.display==='none'?'':'none'">📦 Details pro Lieferung <span class="detail-toggle">▸</span></div><div class="detail-collapse-body">`;
-      html += buildDreiecks4Result(s1, s2, s3, s4, dep, dest, movingIndex, meCode);
+      html += buildDreiecks4Result(s1, s2, s3, s4, dep, dest, movingIndex,
+        mep === 2 && eng.triangle.primary.type === 'first3' ? eng.triangle.primary.uidCountry : meCode, eng.triangle.primary);
       html += `</div></div>`;
     } else {
       html += `<div class="detail-collapse" data-component="deliveryDetails"><div class="detail-collapse-hdr" onclick="this.classList.toggle('open');this.nextElementSibling.style.display=this.nextElementSibling.style.display==='none'?'':'none'">📦 Details pro Lieferung <span class="detail-toggle">▸</span></div><div class="detail-collapse-body">`;
-      html += buildNormal4Result(s1, s2, s3, s4, dep, dest, movingIndex, meCode);
+      html += buildNormal4Result(s1, s2, s3, s4, dep, dest, movingIndex, meCode, eng.supplies);
       html += `</div></div>`;
     }
 
@@ -7649,7 +7699,7 @@ function analyze() {
   }
 
   // ── SAP-Eingabe-Hint · Kunden-Steuerklasse (nur Experten-Modus, Prototyp v4.3) ──
-  if (expertMode) {
+  if (expertMode && !(ctx.mode === 4 && eng.supplies.some(s => s.sapReview))) {
     html += buildSapInputHint(dep, dest);
   }
 
@@ -8748,8 +8798,8 @@ const SMOKE_TESTS = [
     // IT→AT(U2)→DE(U3)→HU(U4), Lieferant transportiert
     // L1 bewegend (IG-Lieferung IT→AT), L2+L3 ruhend in HU
     // Dreiecksgeschäft zwischen U1(IT), U2(AT), U3(DE)
-    // U3(DE) muss sich in HU registrieren
-    ctx: { s1:'IT', s2:'AT', s3:'DE', s4:'HU', dep:'IT', dest:'HU', transport:'supplier', mode:4 },
+    // U3(DE) verwendet seine HU-UID gegenüber U2
+    ctx: { s1:'IT', s2:'AT', s3:'DE', s4:'HU', dep:'IT', dest:'HU', transport:'supplier', mode:4, cUid:'HU' },
     expect: {
       movingIndex: 0,           // Lieferant transportiert → L1 bewegend
       lieferortL1: 'IT',        // bewegte Lieferung startet in IT
@@ -8850,15 +8900,13 @@ const SMOKE_TESTS = [
     name: 'DE→AT(ich)→IT, Transport=ich, DE-UID (Abgangsland) → Abs. 2 → L2 bewegend',
     source: 'reihengeschaeft.at Beispiel 2d',
     company: 'EPROHA',
-    // dep=DE, home=AT. EPROHA hält die DE-UID (Abgangsland) und nutzt sie automatisch
-    // (kein Override): Art. 36a Abs. 2 → Ausgangslieferung bewegt → movingIndex=1 (L2).
-    // Entspricht dem Lehrfall 2d (DE-UID → L2 bewegend).
-    ctx: { s1:'DE', s2:'AT', s4:'IT', dep:'DE', dest:'IT', transport:'middle', mode:3 },
+    // Art. 36a Abs. 2 greift nur bei tatsächlicher Mitteilung der Abgangsland-UID.
+    ctx: { s1:'DE', s2:'AT', s4:'IT', dep:'DE', dest:'IT', transport:'middle', uidOverride:'DE', mode:3 },
     expect: {
       movingIndex: 1,           // Abs. 2: Abgangsland-UID (DE) genutzt → L2 bewegend
       lieferortL1: 'DE',        // ruhend VOR Bewegung → DE
       lieferortL2: 'DE',        // bewegte Lieferung startet in DE (Abgang)
-      trianglePossible: true,   // DE, AT, IT verschieden → Dreiecksgeschäft (kein movingIndex-Erfordernis)
+      trianglePossible: false,  // L2 bewegt, B verwendet die UID des Abgangslands
       igLieferung: true,
     }
   },
@@ -9054,14 +9102,13 @@ const SMOKE_TESTS = [
     expect: { trianglePossible:false },
   },
 
-  // DG-07: 4-Parteien last3 (U2→U3→U4) → Dreiecksgeschäft true (EuG T-646/24)
-  // s2=AT, s3=DE, s4=HU, movingIndex=1, dest=HU → last3: AT-DE-HU
+  // DG-07: first3 mit bestätigter HU-UID des U3 und in HU registriertem U4.
   {
     id: 'DG-07',
     name: 'IT→AT(ich)→DE→HU, Transport=Lieferant, movingIndex=0 → 4-Parteien Dreiecksgeschäft',
     source: 'EuG T-646/24: Dreiecksgeschäft in 4-Parteien-Ketten (first3/last3)',
     company: 'EPROHA',
-    ctx: { s1:'IT', s2:'AT', s3:'DE', s4:'HU', dep:'IT', dest:'HU', transport:'supplier', mode:4 },
+    ctx: { s1:'IT', s2:'AT', s3:'DE', s4:'HU', dep:'IT', dest:'HU', transport:'supplier', mode:4, cUid:'HU' },
     expect: { movingIndex:0, trianglePossible:true },
   },
 
@@ -9227,7 +9274,7 @@ const SMOKE_TESTS = [
     source: '_detectTriangle4 UID-Land-Bug fix v3.1: AT-UID ≠ DE (Lieferant) → möglich',
     company: 'EPROHA',
     ctx: { s1:'DE', s2:'AT', s3:'BE', s4:'HU', dep:'DE', dest:'HU',
-           transport:'supplier', mode:4, mePosition:2 },
+           transport:'supplier', mode:4, cUid:'HU', mePosition:2 },
     expect: {
       movingIndex: 0,
       trianglePossible: true,   // AT-UID ≠ DE → Dreiecksgeschäft möglich (EuG T-646/24)
@@ -10537,7 +10584,7 @@ function runOutputTests() {
   // Werte gegen Engine verifiziert (Code-Review 06/2026). Box-Reihenfolge = L1,L2,L3.
   const QC4_TESTS = [
     { id:'QC4-01', name:'EPDE FR→DE→NL→IT, U2 (ich=B, Mittler), Lieferant: L1 IG-Erwerb VH (Eingang), L2 Dreieckslieferung DH (Ausgang, Ausbaustufe 2), L3 ruhend andere Parteien',
-      company:'EPDE', q4:['FR','DE','NL','IT'], mePos:2, transport:'supplier', movingIndex:0, triangle:true,
+      company:'EPDE', q4:['FR','DE','NL','IT'], mePos:2, transport:'supplier', movingIndex:0, cUid:'IT', triangle:true,
       // first3-Dreieck, ich = mittlerer Unternehmer (Beneficiary) → ruhende L2 wird zur
       // Dreieckslieferung (DH = EPDE-Pendant zu AF), keine IT-Registrierung. Konsistent zum
       // Hauptpfad und zur Regel „triangle gewinnt über rc → AF/DH, nicht IC" (CLAUDE.md).
@@ -10552,15 +10599,16 @@ function runOutputTests() {
     // Für den Fall "DE-UID mitgeteilt" (→ L2 bewegend, VD/DH) den Hauptmodus mit
     // expliziter UID-Wahl verwenden; Engine-Abdeckung: RC-HU-DE-LITA/-BESITZ.
     { id:'QC4-03', name:'EPROHA DE→AT→NL→IT, U2, ich transportiere, DE-UID nicht mitgeteilt: Abs. 1 → L1 bewegend (ig. Erwerb VE)',
-      company:'EPROHA', q4:['DE','AT','NL','IT'], mePos:2, transport:'middle', movingIndex:0, triangle:true,
+      company:'EPROHA', q4:['DE','AT','NL','IT'], mePos:2, transport:'middle', movingIndex:0, cUid:'IT', triangle:true,
       boxes:[{role:'in',type:'ig-erwerb',sap:'VE'},{role:'out',type:'ig-lieferung',sap:'AF'},{role:'info',type:'resting-info'}] },
-    { id:'QC4-04', name:'EPDE FR→PL→DE→IT, U3 (ich=C), Lieferant: L1 bewegt andere Parteien, L2 Eingang, L3 IT-RC IC (Ausgang)',
-      company:'EPDE', q4:['FR','PL','DE','IT'], mePos:3, transport:'supplier', movingIndex:0, triangle:true,
+    { id:'QC4-04', name:'EPDE FR→PL→DE→IT, U3 (ich=C), Lieferant: L1 bewegt andere Parteien, ohne IT-UID kein Dreieck, L2 Eingang, L3 IT-RC IC (Ausgang)',
+      company:'EPDE', q4:['FR','PL','DE','IT'], mePos:3, transport:'supplier', movingIndex:0, triangle:false,
       boxes:[{role:'info',type:'moving-info'},{role:'in',type:'domestic'},{role:'out',type:'rc',sap:'IC'}] },
   ];
   QC4_TESTS.forEach(t => {
     const errs = [];
     try {
+      qcState.cUid = t.cUid || null;
       qcState.company = t.company; qcState.q4 = t.q4.slice(); qcState.mePos = t.mePos; qcState.transport = t.transport; qcState.mode = '4p';
       const r = buildQuickCheck4();
       if (t.movingIndex !== undefined && r.movingIndex !== t.movingIndex) errs.push(`movingIndex: erwartet ${t.movingIndex}, erhalten ${r.movingIndex}`);
@@ -10773,6 +10821,8 @@ function getState() {
     transport: getCanonicalTransport(),
     transportLetter: getTransportLetter(),
     uidOverride: selectedUidOverride,
+    cUid: currentMode === 4 ? selectedCUid : null,
+    dropShipDest, mode2CustUid, lohnDirekt, lohnRueck, lohnHome,
     importerRole: importerRole,
     mode2Incoterm: mode2Incoterm,
     lang: currentLang,
@@ -10793,6 +10843,7 @@ function setState(patch = {}) {
       patch.mode ?? currentMode,
     ) || selectedTransport;
   }
+  if (Object.hasOwn(patch, 'cUid')) selectedCUid = patch.cUid || null;
   if (Object.prototype.hasOwnProperty.call(patch, 'uidOverride')) {
     selectedUidOverride = patch.uidOverride || null;
   }
@@ -10808,27 +10859,8 @@ function saveState() {
 
 function loadState() {
   try {
-    const raw = localStorage.getItem('rgr_v4_state');
-    if (!raw) return false;
-    const s = JSON.parse(raw);
-    if (s.theme) document.documentElement.setAttribute('data-theme', s.theme);
-    if (s.lang) currentLang = 'de'; // EN nicht implementiert, immer DE erzwingen
-    if (['self','customer','supplier'].includes(s.importerRole)) importerRole = s.importerRole;
-    if (['dap','ddp'].includes(s.mode2Incoterm)) mode2Incoterm = s.mode2Incoterm;
-    if (s.company && COMPANIES[s.company]) {
-      setState({ company: s.company });
-      document.querySelectorAll('.co-pill button').forEach(b => {
-        b.classList.toggle('active', b.textContent === s.company);
-      });
-    }
-    setState({
-      mode: s.mode || currentMode,
-      mePos: s.mePos || mePosition,
-      transport: s.transport,
-      uidOverride: s.uidOverride || null,
-    });
-    return s;
-  } catch(e) { return false; }
+    return JSON.parse(localStorage.getItem('rgr_v4_state')) || {};
+  } catch { return {}; }
 }
 
 function getSelectedCountries() {
@@ -10868,7 +10900,7 @@ function setLang(lang, btn) {
 function setCompany(co, btn) {
   currentCompany = co;
   MY_VAT_IDS = COMPANIES[co].vatIds;
-  selectedUidOverride = null;
+  selectedUidOverride = selectedCUid = null;
   dropShipDest = null;
   mode2CustUid = null;
   document.querySelectorAll('.co-pill button').forEach(b => b.classList.remove('active'));
@@ -10880,7 +10912,7 @@ function setCompany(co, btn) {
   // Reset home-position picker to new company's home country
   // (cp-1 = ICH in Mode 3/4, so it must reflect the new company home)
   const newHome = COMPANIES[co].home;
-  const homeIdx = 1; // ICH is always position B (index 1) in mode 3 and 4
+  const homeIdx = currentMode === 4 ? mePosition - 1 : 1;
   const cpHome = $(`cp-${homeIdx}`);
   if (cpHome) cpHome.value = newHome;
 
@@ -11451,7 +11483,7 @@ function buildVergleichTab(baseCtx, baseEng) {
 
 // ── Reset ────────────────────────────────────────────────────────────
 function resetAll() {
-  setState({ uidOverride: null, mode: 3, mePos: 2, transport: 'supplier' });
+  setState({ uidOverride: null, cUid: null, mode: 3, mePos: 2, transport: 'supplier' });
   try { localStorage.removeItem('rgr_v4_state'); } catch(e) {}
   // reset party buttons
   document.querySelectorAll('#partyTopRow .party-btn').forEach((b,i) => b.classList.toggle('active', i===1));
@@ -11460,8 +11492,7 @@ function resetAll() {
 }
 
 // ── Share link ───────────────────────────────────────────────────────
-function shareLink() {
-  const state = getState();
+function shareUrl(state = getState()) {
   const params = new URLSearchParams({
     co: state.company,
     mode: state.mode,
@@ -11470,12 +11501,27 @@ function shareLink() {
     mePos: state.mePos,
     ...(state.uidOverride ? {uid: state.uidOverride} : {}),
   });
-  const url = `${location.origin}${location.pathname}?${params}`;
-  navigator.clipboard?.writeText(url).then(() => {
+  if (state.mode === 4 && state.cUid) params.set('cUid', state.cUid);
+  if (state.importerRole !== 'self') params.set('importer', state.importerRole);
+  if (state.mode === 2) {
+    params.set('inco', state.mode2Incoterm);
+    if (state.dropShipDest) params.set('shipTo', state.dropShipDest);
+    if (state.mode2CustUid) params.set('customerUid', state.mode2CustUid);
+  }
+  if (state.mode === 5) {
+    for (const key of ['lohnDirekt', 'lohnRueck', 'lohnHome']) params.set(key, state[key] ? '1' : '0');
+  }
+  return `${location.origin}${location.pathname}?${params}`;
+}
+
+async function shareLink() {
+  const url = shareUrl();
+  try {
+    await navigator.clipboard.writeText(url);
     alert('Link kopiert!');
-  }).catch(() => {
+  } catch {
     prompt('Link zum Teilen:', url);
-  });
+  }
 }
 
 // ── PDF export ───────────────────────────────────────────────────────
@@ -11546,7 +11592,7 @@ function setParties(n, btn) {
 
   // Mode 5 = Lohnveredelung
   if (n === 5) {
-    setState({ mode: 5, uidOverride: null });
+    setState({ mode: 5, uidOverride: null, cUid: null });
     document.querySelectorAll('#partyTopRow .party-btn, #partyBtn5').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     $('mePosSection').style.display = 'none';
@@ -11556,8 +11602,9 @@ function setParties(n, btn) {
   }
 
   setState({
+    mePos: n === 4 ? mePosition : 2,
     mode: n === 2 ? 2 : n === 4 ? 4 : 3,
-    uidOverride: null,
+    uidOverride: null, cUid: null,
     transport: 'A',
   });
   document.querySelectorAll('#partyTopRow .party-btn, #partyBtn5').forEach(b => b.classList.remove('active'));
@@ -11577,8 +11624,8 @@ function setParties(n, btn) {
     if (el) el.value = c;
   });
 
-  saveState();
   renderAll();
+  saveState();
 }
 
 // Update party button visibility based on company
@@ -11605,6 +11652,7 @@ function syncPartyButtons() {
 }
 
 function setMePos(btn) {
+  selectedUidOverride = selectedCUid = null;
   mePosition = parseInt(btn.dataset.pos);
   document.querySelectorAll('.me-pos-btn').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
@@ -11612,12 +11660,14 @@ function setMePos(btn) {
   renderChain();
   renderTransport();
   renderUIDs();
+  renderContextToggles();
+  renderUidOverrideBlock();
   renderResult();
 }
 
 // ── Country change ────────────────────────────────────────────────────
 function onCC() {
-  selectedUidOverride = null;
+  selectedUidOverride = selectedCUid = null;
   saveState();
   renderChain();
   renderTransport();
@@ -11650,7 +11700,7 @@ function renderEugHint() {
 }
 
 // ── Country pickers ───────────────────────────────────────────────────
-function renderPickers() {
+function renderPickers(initialCountries = []) {
   const n = currentMode === 4 ? 4 : currentMode === 2 ? 2 : 3;
   const home = COMPANIES[currentCompany].home; // 'DE' or 'AT'
 
@@ -11669,7 +11719,7 @@ function renderPickers() {
   let h = '';
   for (let i = 0; i < n; i++) {
     const def = defaults[n][i];
-    const existing = $(`cp-${i}`)?.value || def;
+    const existing = initialCountries[i] || $(`cp-${i}`)?.value || def;
     const letter = PL(i);
     const role = roles[i] || '';
     const isMe = n === 3 && i === 1;
@@ -11710,7 +11760,7 @@ function renderPickers() {
 function renderChain() {
   const countries = getSelectedCountries();
   // Mode 2: EPROHA is always party A (index 0)
-  const meIdx = currentMode === 2 ? 0 : mePosition - 1;
+  const meIdx = currentMode === 2 ? 0 : currentMode === 4 ? mePosition - 1 : 1;
   $('chainBar').innerHTML = countries.map((c,i) => {
     const isMe = i === meIdx;
     return `${i>0?'<span class="cp-arrow">→</span>':''}
@@ -11724,9 +11774,11 @@ function renderChain() {
 
 // ── Transport ──────────────────────────────────────────────────────────
 function setT(t) {
-  setState({ transport: t, uidOverride: null });
+  setState({ transport: t, uidOverride: null, cUid: null });
   saveState();
   renderTransport();
+  renderUIDs();
+  renderContextToggles();
   renderUidOverrideBlock();
   renderResult();
 }
@@ -11783,6 +11835,8 @@ function renderTransport() {
 function setUidOverride(country) {
   setState({ uidOverride: country });
   saveState();
+  renderUIDs();
+  renderContextToggles();
   renderUidOverrideBlock();
   // Nach Auswahl zuklappen
   const body = $('uidOverrideSection')?.querySelector('.uid-override-body');
@@ -11900,7 +11954,13 @@ function renderUIDInline() {
 
   let buyerCode, sellerCode;
 
-  if (selectedUidOverride && vids[selectedUidOverride]) {
+  if (currentMode === 4 && departure !== destination && !isNonEU(departure) && !isNonEU(destination)) {
+    const eng = VATEngine.run(buildCtx());
+    const buy = eng.supplies.find(s => s.iAmTheBuyer);
+    const sell = eng.supplies.find(s => s.iAmTheSeller);
+    buyerCode = buy.isMoving ? selectedUidOverride || (has(destination) ? destination : home) : buy.placeOfSupply;
+    sellerCode = sell.triangleRC ? buyerCode : sell.placeOfSupply;
+  } else if (selectedUidOverride && vids[selectedUidOverride]) {
     buyerCode  = selectedUidOverride;
     sellerCode = selectedUidOverride;
   } else if (departure === destination) {
@@ -11928,7 +11988,7 @@ function renderUIDInline() {
     </div>
     <div class="uid-inline-field">
       <div class="uid-inline-label">Als Verkäufer (${sellerRole})</div>
-      <div class="uid-inline-val">${sellerUID || '—'}</div>
+      <div class="uid-inline-val">${sellerUID || (currentMode === 4 && sellerCode ? sellerCode + '-UID prüfen' : '—')}</div>
     </div>
   </div>`;
 }
@@ -11954,7 +12014,7 @@ function renderUIDs() {
   $('uidList').innerHTML = `<div class="uid-all-label">Kette — Parteien</div>` +
     countries.map((c,i) => {
       const isMe = i === meIdx;
-      const vid = vids[c];
+      const vid = isMe ? vids[c] : null;
       return `<div class="uid-all-item${isMe&&vid?' active-uid':''}">
         <span class="uid-all-country"><span style="font-size:0.9rem">${flag(c)}</span>${cn(c)}${isMe?` <strong style="color:var(--teal);font-size:0.58rem;">✦ ICH</strong>`:''}</span>
         ${vid ? `<span class="uid-all-val">${vid}</span>` : (isMe ? `<span class="uid-miss">Keine UID</span>` : `<span style="color:var(--tx-3);font-size:0.68rem;">Fremdpartei</span>`)}
@@ -12034,7 +12094,7 @@ function onLohnChange() {
   renderResult();
 }
 
-function initLohnPanel() {
+function initLohnPanel(initialCountries = []) {
   // Options + Defaults NUR bei der ersten Initialisierung setzen. Bei jedem weiteren
   // renderAll() (z.B. „Ergebnis berechnen", Gesellschaftswechsel) sonst würden die
   // vom Nutzer gewählten Länder auf FI/PL/Heimat zurückgesetzt (Reset-Bug).
@@ -12047,12 +12107,20 @@ function initLohnPanel() {
       if (el) el.innerHTML = euOpts;
     });
     // Defaults: Sup=FI, Con=PL, Cus=home
-    if ($('lohnSup')) $('lohnSup').value = 'FI';
-    if ($('lohnCon')) $('lohnCon').value = 'PL';
-    if ($('lohnCus')) $('lohnCus').value = home;
+    if ($('lohnSup')) $('lohnSup').value = initialCountries[0] || 'FI';
+    if ($('lohnCon')) $('lohnCon').value = initialCountries[1] || 'PL';
+    if ($('lohnCus')) $('lohnCus').value = initialCountries[2] || home;
     // Typeahead erst JETZT anhängen: initTypeaheadPickers() läuft beim App-Start, da sind
     // die Lohn-Selects noch leer. Der Aufruf ist idempotent (Guard auf .typeahead).
     initTypeaheadPickers();
+  }
+  for (const [yes, no, active] of [
+    ['lohnDirektBtn','lohnUeberMichBtn',lohnDirekt],
+    ['lohnRueckJaBtn','lohnRueckNeinBtn',lohnRueck],
+    ['lohnHomeInlandBtn','lohnHomeDapBtn',lohnHome],
+  ]) {
+    $(yes)?.classList.toggle('active', active);
+    $(no)?.classList.toggle('active', !active);
   }
   onLohnChange();
   // Sync Verkaufsland visibility
@@ -12070,8 +12138,48 @@ function toggleCtxOpt(k, cb) {
   renderResult();
 }
 
+// A, B and C can have different seats and UID countries. The first-three
+// simplification requires confirmation even when C's seat is in dest.
+function cUidOptions(seat, dest, value) {
+  const other = seat !== dest && !isNonEU(seat);
+  const options = [['', 'Noch nicht geklärt']];
+  if (other) options.push([seat, `Nur ${seat}-UID`]);
+  options.push(['none', `Keine ${dest}-UID für L2`], [dest, `${dest}-UID für L2 · D dort registriert`]);
+  return options.map(([code, label]) =>
+    `<option value="${code}" ${code === value ? 'selected' : ''}>${label}</option>`).join('');
+}
+
+function setCUid(value) {
+  setState({ cUid:value });
+  saveState();
+  renderUIDs();
+  renderResult();
+}
+
 function renderContextToggles() {
   const el = $('contextToggles');
+
+  if (currentMode === 4) {
+    const ctx = buildCtx();
+    const { dep, dest, s3 } = ctx;
+    const crossEU = dep !== dest && !isNonEU(dep) && !isNonEU(dest);
+    const firstLeg = crossEU && VATEngine.determineMovingSupply(ctx).movingIndex === 0;
+    const ownUid = firstLeg && mePosition === 2 && ctx.transport === 'supplier'
+      ? `<label class="qc-label" for="firstBuyerUid">B · UID gegenüber A</label>
+         <select class="qc-select" id="firstBuyerUid" onchange="setUidOverride(this.value)">
+           ${Object.keys(MY_VAT_IDS).filter(c => !isNonEU(c)).map(c =>
+             `<option value="${c}" ${(selectedUidOverride || (hasVat(dest) ? dest : ctx.companyHome)) === c ? 'selected' : ''}>${c}-UID${c === ctx.companyHome ? ' · Sitzland' : ''}</option>`).join('')}
+         </select>` : '';
+    const cUid = firstLeg && (mePosition === 2 || hasVat(dest))
+      ? `<label class="qc-label" for="cUid">C · UID gegenüber B</label>
+         <select class="qc-select" id="cUid" onchange="setCUid(this.value)">
+           ${cUidOptions(s3, dest, selectedCUid)}
+         </select>
+         <div class="sub">4P setzt einen Weiterverkauf von C an D voraus. Für das Dreieck A → B → C müssen C und D in ${cn(dest)} registriert sein.</div>` : '';
+    el.innerHTML = ownUid || cUid ? `<div class="sec"><div class="sec-hdr">UID für diese Lieferung</div>
+      <div class="qc-field" style="gap:6px;padding:8px 12px">${ownUid}${cUid}</div></div>` : '';
+    return;
+  }
 
   // Mode 2 → Drop-Shipment-Sektion anzeigen.
   // EU-Kunde: Reihen-/Dreiecksgeschäft. Drittland-Kunde (CH/GB): nur sinnvoll, wenn die
@@ -12132,18 +12240,21 @@ function renderContextToggles() {
 
 function setDropShip(country) {
   dropShipDest = country || 'DE';
+  saveState();
   renderContextToggles();
   renderResult();
 }
 function clearDropShip() {
   dropShipDest = null;
   mode2CustUid = null;
+  saveState();
   renderContextToggles();
   renderResult();
 }
 // Mode 2 Drittland-Kunde: Land der vom Kunden vorgelegten EU-UID ('' = keine)
 function setMode2CustUid(code) {
   mode2CustUid = code || null;
+  saveState();
   renderContextToggles();
   renderResult();
 }
@@ -12433,6 +12544,7 @@ function buildCtx() {
     company:      currentCompany,
     companyHome:  COMPANIES[currentCompany].home,
     establishments: [COMPANIES[currentCompany].home],
+    cUid: selectedCUid,
     uidOverride:  selectedUidOverride,
     get parties() { return n === 4 ? [s1,s2,s3,s4] : [s1,s2,s4]; },
     hasVatIn: c => !!MY_VAT_IDS[c],
@@ -12446,8 +12558,8 @@ function buildCtx() {
 
 // Normalizes VATEngine supply objects — bridges iAmTheSeller/iAmTheBuyer → iAmSeller/iAmBuyer
 function classifySuppliesNorm(ctx, movingIdx) {
-  const raw = VATEngine.classifySupplies(ctx, movingIdx);
   const eng = VATEngine.run(ctx);
+  const raw = eng.supplies?.length ? eng.supplies : VATEngine.classifySupplies(ctx, movingIdx);
   const isTriangle = eng.trianglePossible;
 
   return raw.map((s, idx) => {
@@ -12463,7 +12575,7 @@ function classifySuppliesNorm(ctx, movingIdx) {
     if (s.isMoving && iAmBuyer && s.vatTreatment === 'ic-exempt') {
       sapTreatment = 'ic-acquisition';
     }
-    if (isTriangle && !s.isMoving && iAmSeller && (s.vatTreatment === 'rc' || s.vatTreatment === 'domestic')) {
+    if (isTriangle && idx === eng.movingIndex + 1 && iAmSeller && (s.vatTreatment === 'rc' || s.vatTreatment === 'domestic')) {
       // Dreiecksgeschäft: L2 (ruhend) uses IG-Lieferung SAP code from home country
       sapTreatment = 'ic-exempt';
     }
@@ -12704,7 +12816,7 @@ function renderFlowDiagram() {
     const treat = s.vatTreatment || 'domestic';
     const lbl = (treatLabel[treat]||((s)=>treat))(s);
     const col = treatColor[treat]||'var(--tx-2)';
-    const sap = isMe ? (() => {
+    const sap = isMe && !s.sapReview ? (() => {
       const home = COMPANIES[currentCompany].home;
       const lk = (treat==='ic-exempt'||treat==='ic-acquisition') ? home : (s.placeOfSupply||dest);
       return SAP_TAX_MAP[currentCompany]?.[lk]?.[treat];
@@ -12832,7 +12944,7 @@ function renderExpertBegrundung() {
   const home     = COMPANIES[currentCompany].home;
   const coName   = currentCompany === 'EPDE' ? 'Europapier Deutschland GmbH (EPDE)' : 'EU-RO Handels GmbH (EPROHA)';
   const dreiecks = eng.trianglePossible;
-  const dreiecksOpp = !dreiecks && !ctx.vatIds?.[ctx.dest] &&
+  const dreiecksOpp = ctx.mode === 3 && !dreiecks && !ctx.vatIds?.[ctx.dest] &&
     ctx.s2 !== ctx.s4 && ctx.s1 !== ctx.s4 && eng.movingIndex === 0 &&
     ctx.s4 === ctx.dest && !isNonEU(ctx.s1) && !isNonEU(ctx.s2) && !isNonEU(ctx.s4) &&
     Object.keys(MY_VAT_IDS).some(c => c !== ctx.dest && !isNonEU(c));
@@ -12845,7 +12957,10 @@ function renderExpertBegrundung() {
   const paras = [];
 
   // P1 — Einleitung: Art des Geschäfts
-  if (dreiecksEffective) {
+  if (ctx.mode === 4 && eng.movingIndex === 0) {
+    paras.push(`A liefert von ${cn(ctx.dep)} direkt an D in ${cn(ctx.dest)}. ` +
+      (dreiecks ? `C verwendet gegenüber B die ${ctx.dest}-UID. D ist dort ebenfalls registriert (EuG T-646/24).` : eng.triangle.reason));
+  } else if (dreiecksEffective) {
     const law = isAT ? 'Art. 25 UStG AT i.V.m. Art. 141 MwStSystRL' : '§ 25b UStG i.V.m. Art. 141 MwStSystRL';
     paras.push(`Bei dem vorliegenden Geschäft handelt es sich um ein <strong>innergemeinschaftliches Dreiecksgeschäft</strong> gem. ${law}. ${cn(ctx.s1)} (U1) liefert die Ware direkt an ${cn(ctx.dest)} (U3). ${coName} fungiert als Zwischenhändler (U2) und tritt mit der <strong>${cn(usedUid)}-USt-IdNr. ${usedVat||'—'}</strong> auf.`);
   } else if (ctx.mode === 5) {
@@ -12862,9 +12977,9 @@ function renderExpertBegrundung() {
     } else if (qf?.lit === 'b') {
       transportSatz = `Die Warenbewegung wird der <strong>Lieferung L1 zugeordnet</strong> (bewegte Lieferung). ${coName} verwendet gegenüber dem Lieferanten eine <strong>Nicht-Abgangsland-UID (${cn(usedUid)}-UID: ${usedVat||'—'})</strong> und signalisiert damit, den Transport als Lieferer zu veranlassen (Quick Fix lit. b — ${isAT ? '§ 3 Abs. 15 Z 1 lit. b UStG AT' : '§ 3 Abs. 6a S. 4 Nr. 2 UStG'} i.V.m. Art. 36a Abs. 2 lit. b MwStSystRL).`;
     } else {
-      const movL = eng.movingIndex === 0 ? 'L1' : 'L2';
+      const movL = `L${eng.movingIndex+1}`;
       const transporter = selectedTransport === 'supplier' ? `Lieferant (${cn(ctx.s1)})` : selectedTransport === 'customer' ? `Abnehmer (${cn(ctx.dest)})` : `Zwischenhändler (${coName})`;
-      transportSatz = `Die Warenbewegung wird der <strong>Lieferung ${movL} zugeordnet</strong> (bewegte Lieferung), da der Transport durch den ${transporter} veranlasst wird (${isAT ? '§ 3 Abs. 8 UStG AT' : '§ 3 Abs. 6a S. 2 UStG'} i.V.m. Art. 36a Abs. 1 MwStSystRL).`;
+      transportSatz = `Die Warenbewegung wird der <strong>Lieferung ${movL} zugeordnet</strong> (bewegte Lieferung), da der ${transporter} den Transport veranlasst (${isAT ? '§ 3 Abs. 8 UStG AT' : '§ 3 Abs. 6a S. 2 UStG'} i.V.m. Art. 36a Abs. 1 MwStSystRL).`;
     }
     paras.push(transportSatz);
   }
@@ -12881,12 +12996,19 @@ function renderExpertBegrundung() {
       if (s.vatTreatment === 'ic-exempt' && !s.iAmTheBuyer) {
         satz += `Steuerfreie innergemeinschaftliche Lieferung gem. ${isAT ? 'Art. 6 Abs. 1 i.V.m. Art. 7 UStG 1994' : '§ 4 Nr. 1 lit. b i.V.m. § 6a UStG'} / Art. 138 MwStSystRL. Steuersatz: 0%.`;
       } else if (s.iAmTheBuyer) {
-        satz += `${coName} tätigt einen innergemeinschaftlichen Erwerb in ${cn(home)} gem. ${isAT ? '§ 1 Abs. 1 Z 1 iVm. Art. 1 UStG 1994' : '§ 1a UStG'} / Art. 20 MwStSystRL. Erwerbsteuer ${rate(home)}% wird abgeführt und als Vorsteuer abgezogen (Saldo 0).`;
+        satz += ctx.mode === 4
+          ? `Der innergemeinschaftliche Erwerb liegt in ${cn(ctx.dest)} (Art. 40 MwStSystRL). ` +
+            (dreiecks ? 'Bei erfüllten Voraussetzungen greift Art. 141 MwStSystRL.' : 'Registrierung und Erwerbsbesteuerung dort prüfen.')
+          : `${coName} tätigt einen innergemeinschaftlichen Erwerb in ${cn(home)} gem. ${isAT ? '§ 1 Abs. 1 Z 1 iVm. Art. 1 UStG 1994' : '§ 1a UStG'} / Art. 20 MwStSystRL. Erwerbsteuer ${rate(home)}% wird abgeführt und als Vorsteuer abgezogen (Saldo 0).`;
       }
     } else {
       const pos = s.placeOfSupply || (eng.movingIndex === 0 ? ctx.dest : ctx.dep);
-      satz += `Ruhende Lieferung. Lieferort: ${cn(pos)} gem. ${isAT ? '§ 3 Abs. 7 UStG AT' : '§ 3 Abs. 7 S. 1 UStG'}. `;
-      if (dreiecksEffective && s.iAmTheSeller) {
+      satz += `Ruhende Lieferung. Lieferort: ${cn(pos)} gem. ${ctx.mode === 4 ? 'Art. 31 MwStSystRL' : isAT ? '§ 3 Abs. 7 UStG AT' : '§ 3 Abs. 7 S. 1 UStG'}. `;
+      if (s.triangleRC) {
+        satz += `B fakturiert ohne gesonderte Umsatzsteuer. C schuldet die Steuer in ${cn(pos)} (Art. 197 MwStSystRL).`;
+      } else if (ctx.mode === 4 && s.needsRegistration) {
+        satz += `Registrierung in ${cn(pos)} prüfen. Regelsatz ${rate(pos)}%.`;
+      } else if (dreiecksEffective && s.iAmTheSeller && s.index === eng.movingIndex + 1) {
         const rcLaw = isAT ? '§ 25 Abs. 4 UStG AT' : '§ 25b Abs. 2 UStG';
         satz += `Dreiecksgeschäft gem. ${isAT ? 'Art. 25 UStG AT' : '§ 25b UStG'} / Art. 141 MwStSystRL — ${coName} fakturiert 0% mit Pflichthinweis. Steuerschuldnerschaft geht auf den ${cn(ctx.dest)}-Abnehmer über (${rcLaw} / Art. 197 MwStSystRL).`;
       } else if (s.vatTreatment === 'rc') {
@@ -12899,7 +13021,7 @@ function renderExpertBegrundung() {
   });
 
   // P4 — UID-Begründung bei Override
-  if (selectedUidOverride && usedVat && selectedUidOverride !== home) {
+  if (ctx.mode !== 4 && selectedUidOverride && usedVat && selectedUidOverride !== home) {
     const reason = dreiecksEffective
       ? `Die Verwendung der ${cn(usedUid)}-UID (${usedVat}) ist bewusst gewählt, da die Voraussetzungen des Art. 141 lit. a–e MwStSystRL erfüllt sind: drei Unternehmer aus drei verschiedenen EU-MS (${cn(ctx.s1)} / ${cn(usedUid)} / ${cn(ctx.dest)}), keine ${cn(ctx.dest)}-Registrierung von ${coName} erforderlich. Die ${cn(ctx.dest)}-UID ist ausdrücklich nicht zu verwenden (Art. 141 lit. b MwStSystRL).`
       : `${coName} verwendet gegenüber dem Lieferanten die ${cn(usedUid)}-UID (${usedVat}), da ${isAT ? '§ 3 Abs. 15 Z 1 UStG AT' : '§ 3 Abs. 6a UStG'} / Art. 36a MwStSystRL die Transportzuordnung an die mitgeteilte UID knüpft (EuGH C-430/09 Euro Tyre Holding).`;
@@ -12907,7 +13029,9 @@ function renderExpertBegrundung() {
   }
 
   // P5 — Meldepflichten
-  if (dreiecksEffective) {
+  if (eng.triangle.primary?.type === 'first3') {
+    paras.push(`B meldet L2 in der ZM mit Dreieckskennzeichen und der ${ctx.dest}-UID von C.`);
+  } else if (dreiecksEffective) {
     const zmLaw = isAT ? '§ 21 Abs. 3 UStG AT' : '§ 18a UStG';
     paras.push(`<strong>Meldepflichten:</strong> ${coName} meldet L2 in der ZM aus ${cn(usedUid)} mit Dreiecksgeschäft-Code (${zmLaw}). Der ${cn(ctx.dest)}-Abnehmer hat den IG-Erwerb in ${cn(ctx.dest)} selbst zu versteuern und kann die Vorsteuer abziehen (Art. 42 MwStSystRL).`);
   }
@@ -12919,10 +13043,10 @@ function renderExpertBegrundung() {
 
   const sapRows = supplies.filter(s => s.iAmTheSeller || s.iAmTheBuyer).map((s,i) => {
     const eff = _sapEffectiveCountry(currentCompany, s.from, s.sapTreatment || s.vatTreatment, usedUid);
-    const map = SAP_TAX_MAP[currentCompany]?.[eff]?.[s.sapTreatment || s.vatTreatment];
+    const map = s.sapReview ? null : SAP_TAX_MAP[currentCompany]?.[eff]?.[s.sapTreatment || s.vatTreatment];
     const code = s.iAmTheSeller ? (map?.out||'—') : (map?.in||'—');
     const side = s.iAmTheSeller ? 'Ausgang' : 'Eingang';
-    return `<tr><td>L${s.index+1}: ${cn(s.from)} → ${cn(s.to)}</td><td>${side}</td><td style="font-family:var(--mono);color:var(--amber);font-weight:700">${code}</td><td>${map?.desc||'—'}</td></tr>`;
+    return `<tr><td>L${s.index+1}: ${cn(s.from)} → ${cn(s.to)}</td><td>${side}</td><td style="font-family:var(--mono);color:var(--amber);font-weight:700">${code}</td><td>${s.sapReview || map?.desc || '—'}</td></tr>`;
   }).join('');
 
   el.innerHTML = `<div class="begr-block fade">
@@ -13045,7 +13169,8 @@ function renderExpertLegal() {
     <div class="legal-hdr">⚖️ Rechtsgrundlagen pro Lieferung</div>
     <div class="legal-rows">`;
   (supplies.length ? supplies : [{index:0,from:countries[0],to:countries[1],vatTreatment:'ic-exempt',iAmSeller:true}]).forEach(s => {
-    const l = LEGAL_EXPERT[s.vatTreatment] || {refs:[],note:'—'};
+    const l = s.triangleRC ? {refs:['Art. 141 und 197 MwStSystRL', 'EuG T-646/24'],note:'L2 ist die ruhende Lieferung an C mit Übergang der Steuerschuld.'}
+      : LEGAL_EXPERT[s.vatTreatment] || {refs:[],note:'—'};
     const isMe = s.iAmSeller||s.iAmBuyer;
     h += `<div class="legal-row">
       <div class="lr-top">
@@ -13100,7 +13225,9 @@ function renderExpertInvoice() {
   if (activeInvSupply >= mySups.length) activeInvSupply = 0;
   const s = mySups[activeInvSupply];
   const home = COMPANIES[currentCompany].home;
-  const myUid = MY_VAT_IDS[s.placeOfSupply||s.from] || MY_VAT_IDS[home] || '—';
+  const invoiceUidCountry = currentMode === 4 && (s.triangleRC && s.iAmSeller || s.isMoving && s.iAmBuyer)
+    ? selectedUidOverride || home : s.placeOfSupply || s.from;
+  const myUid = MY_VAT_IDS[invoiceUidCountry] || (currentMode === 4 ? `${invoiceUidCountry}-Registrierung klären` : MY_VAT_IDS[home] || '—');
   const coName = currentCompany==='EPDE'?'Europapier Deutschland GmbH':'EU-RO Handels GmbH';
   const coCity = currentCompany==='EPDE'?'99817 Eisenach, Deutschland':'1030 Wien, Österreich';
   const isIG = s.vatTreatment==='ic-exempt';
@@ -13109,10 +13236,11 @@ function renderExpertInvoice() {
   // sapTreatment corrects for buyer-side ic-acquisition and Dreiecksgeschäft DH
   const sapTreat = s.sapTreatment || s.vatTreatment;
   const sap = (() => {
+    if (s.sapReview) return null;
     const home = COMPANIES[currentCompany].home;
     // For ic-exempt (seller) or ic-acquisition (buyer) or dreiecks correction → use home country
     const useHome = sapTreat === 'ic-exempt' || sapTreat === 'ic-acquisition';
-    const lk = useHome ? home : (s.placeOfSupply||s.to);
+    const lk = currentMode === 4 ? invoiceUidCountry : useHome ? home : (s.placeOfSupply||s.to);
     const role = s.iAmSeller ? 'seller' : 'buyer';
     const codes = SAP_TAX_MAP[currentCompany]?.[lk]?.[sapTreat];
     if (!codes) return null;
@@ -13121,7 +13249,9 @@ function renderExpertInvoice() {
     if (s.iAmBuyer)  return codes.in  ? {in:  codes.in}  : null;
     return codes;
   })();
-  const ustNote = isIG
+  const ustNote = s.triangleRC
+    ? 'Innergemeinschaftliches Dreiecksgeschäft. Steuerschuldnerschaft des Leistungsempfängers (Art. 141 und 197 MwStSystRL).'
+    : isIG
     ? 'Steuerfreie innergemeinschaftliche Lieferung gem. § 6a UStG / Art. 138 MwStSystRL. Umsatzsteuer wird nicht berechnet.'
     : isRC
     ? 'Steuerschuldnerschaft des Leistungsempfängers gem. Art. 194 MwStSystRL (Reverse Charge). USt ist vom Empfänger anzumelden.'
@@ -13137,10 +13267,10 @@ function renderExpertInvoice() {
       <div class="inv-selector">${selBtns}</div>
     </div>
     <div class="inv-body"><div class="invoice-preview">
-      <div class="inv-company">${coName}</div>
-      <div class="inv-addr">${coCity}</div>
+      <div class="inv-company">${currentMode === 4 && s.iAmBuyer ? 'Lieferant aus ' + cn(s.from) : coName}</div>
+      <div class="inv-addr">${currentMode === 4 && s.iAmBuyer ? '' : coCity}</div>
       <div class="inv-to-lbl">Rechnungsempfänger</div>
-      <div class="inv-to">${customerName(s.to)} · ${cn(s.to)}</div>
+      <div class="inv-to">${currentMode === 4 && s.iAmBuyer ? coName : customerName(s.to)} · ${cn(s.to)}</div>
       <div class="inv-meta">
         <div class="inv-meta-item"><div class="inv-ml">Rechnungsnr.</div><div class="inv-mv">RE-2026-0001</div></div>
         <div class="inv-meta-item"><div class="inv-ml">Datum</div><div class="inv-mv">${new Date().toLocaleDateString('de-AT')}</div></div>
@@ -13159,7 +13289,7 @@ function renderExpertInvoice() {
       <div class="inv-ust-note">${ustNote}</div>
       <div class="inv-uid-row">
         <div class="inv-uid-item"><div class="iuk">Meine UID</div><div class="iuv">${myUid}</div></div>
-        <div class="inv-uid-item"><div class="iuk">Kunden-UID</div><div class="iuv">${customerName(s.to)} UID</div></div>
+        <div class="inv-uid-item"><div class="iuk">${currentMode === 4 && s.iAmBuyer ? 'Lieferanten-UID' : 'Kunden-UID'}</div><div class="iuv">${currentMode === 4 && s.iAmBuyer ? s.from + '-UID prüfen' : s.triangleRC ? s.placeOfSupply + '-UID von C prüfen' : customerName(s.to) + ' UID'}</div></div>
         ${sap?`<div class="inv-uid-item"><div class="iuk">SAP Stkz.</div><div class="iuv" style="color:var(--amber)">${[sap.out?`Ausg: ${sap.out}`:'',sap.in?`Eing: ${sap.in}`:''].filter(Boolean).join(' · ')}</div></div>`:''}
       </div>
     </div></div>
@@ -13178,13 +13308,17 @@ function renderExpertMelde() {
   try {
     const _ctx=buildCtx();
     const _eng=VATEngine.run(_ctx);
+    if (_ctx.mode === 4 && _eng.movingIndex === 0 && dep !== dest && !isNonEU(dep) && !isNonEU(dest)) {
+      $('tab-melde').innerHTML = fourPartyReporting(_ctx, _eng);
+      return;
+    }
     supplies = classifySuppliesNorm(_ctx, _eng.movingIndex);
     const triangleOpportunity = !_eng.trianglePossible && !_ctx.vatIds?.[_ctx.dest] &&
       _ctx.mode===3 && _ctx.dep!==_ctx.dest && !isNonEU(_ctx.dep) && !isNonEU(_ctx.dest);
     triangleEffective = _eng.trianglePossible || (triangleOpportunity && !!selectedUidOverride);
   } catch(e) {}
   const hasIG = supplies.some(s=>s.vatTreatment==='ic-exempt'&&s.iAmSeller);
-  const regSup = supplies.find(s=>s.vatTreatment==='registration-required');
+  const regSup = supplies.find(s=>(currentMode !== 4 || s.iAmSeller) && s.vatTreatment==='registration-required');
 
   $('tab-melde').innerHTML = `<div class="melde-block fade" data-component="buildMeldepflichten">
     <div class="melde-hdr">📅 Meldepflichten</div>
@@ -13567,8 +13701,14 @@ function renderLohnMelde() {
 // ═══════════════════════════════════════════════════════════════════════
 //  INIT
 // ═══════════════════════════════════════════════════════════════════════
-function renderAll() {
+function renderAll(initialCountries = []) {
   syncPartyButtons();
+  syncHeaderModeTabs(currentMode);
+  updateModeBadge(currentMode);
+  document.querySelectorAll('#partyTopRow .party-btn, #partyBtn5').forEach(b =>
+    b.classList.toggle('active', b.id === 'partyBtn' + currentMode));
+  document.querySelectorAll('.co-pill button').forEach(b =>
+    b.classList.toggle('active', b.textContent.trim() === currentCompany));
   const isLohn = currentMode === 5;
 
   // Show/hide normal sections vs lohn panel
@@ -13583,7 +13723,7 @@ function renderAll() {
   $('lohnPanel').style.display = isLohn ? '' : 'none';
 
   // Always render pickers so cp-* selects exist (needed when switching back from mode 5)
-  renderPickers();
+  renderPickers(initialCountries);
   initTypeaheadPickers();
 
   // Sync mePosSection visibility — must happen every renderAll, not just on button click
@@ -13599,7 +13739,7 @@ function renderAll() {
   renderEugHint();
 
   if (isLohn) {
-    initLohnPanel();
+    initLohnPanel(initialCountries);
     renderResult();
     return;
   }
@@ -13612,27 +13752,46 @@ function renderAll() {
   renderResult();
 }
 
-// URL param handling (?co=EPDE, ?countries=DE,AT,IT, etc.)
-function handleURLParams() {
+// A shared chain is a snapshot. Missing fields (including old links) must
+// never inherit a UID, role or country from a previous visitor's case.
+function initialScenario() {
   const p = new URLSearchParams(location.search);
-  if (p.get('co')) {
-    const co = p.get('co');
-    if (COMPANIES[co]) {
-      setState({ company: co });
-      document.querySelectorAll('.co-pill button').forEach(b => {
-        b.classList.toggle('active', b.textContent === co);
-      });
-    }
-  }
+  const shared = p.has('countries') || p.has('mode');
+  const saved = shared ? {} : loadState();
+  const pick = (key, fallback, allowed) => allowed.includes(p.get(key)) ? p.get(key) : fallback;
+  const company = pick('co', Object.hasOwn(COMPANIES, saved.company) ? saved.company : currentCompany, Object.keys(COMPANIES));
+  const modes = company === 'EPROHA' ? [2,3,4,5] : [3,4,5];
+  const mode = modes.find(n => n === Number(p.get('mode') ?? saved.mode)) || 3;
+  const mePos = mode === 4 && Number(p.get('mePos') ?? saved.mePos) === 3 ? 3 : 2;
+  const rawCountries = p.has('countries') ? p.get('countries').split(',') : saved.countries;
+  const codes = Array.isArray(rawCountries) ? rawCountries.map(c => String(c).trim().toUpperCase()) : [];
+  const countries = codes.length === (mode === 5 ? 3 : mode) && codes.every(c => Object.hasOwn(EU_MAP, c)) ? codes : [];
+  const transport = getCanonicalTransport(p.get('transport') ?? saved.transport ?? 'supplier', mode);
+  const allowed = mode === 4 ? ['supplier','middle','middle2','customer']
+    : mode === 2 ? ['supplier','customer'] : ['supplier','middle','customer'];
+  const uid = p.get('uid') ?? saved.uidOverride;
+  const cUid = p.get('cUid') ?? saved.cUid;
+  const vatIds = COMPANIES[company].vatIds;
   setState({
-    mode: parseInt(p.get('mode')) || currentMode,
-    transport: p.get('transport') || selectedTransport,
-    mePos: parseInt(p.get('mePos')) || mePosition,
-    uidOverride: p.get('uid') || selectedUidOverride,
+    company, mode, mePos,
+    transport: allowed.includes(transport) ? transport : 'supplier',
+    uidOverride: Object.hasOwn(vatIds, uid) && (mode !== 4 || !isNonEU(uid)) ? uid : null,
+    cUid: mode === 4 && countries.length && ['none', countries[2], countries[3]].includes(cUid)
+      && (mePos === 2 || vatIds[countries[3]]) ? cUid : null,
   });
-  if (p.get('theme')) document.documentElement.setAttribute('data-theme', p.get('theme'));
-  // Hinweis: Die Länderkette (?countries=…) wird erst in init() NACH renderAll()
-  // angewandt — die cp-*-Selects existieren vorher noch nicht (H2).
+  const euCode = c => Object.hasOwn(EU_MAP, c) && !isNonEU(c) ? c : null;
+  const role = p.get('importer') ?? saved.importerRole;
+  importerRole = ['supplier','customer'].includes(role) ? role : 'self';
+  mode2Incoterm = (p.get('inco') ?? saved.mode2Incoterm) === 'ddp' ? 'ddp' : 'dap';
+  dropShipDest = mode === 2 ? euCode(p.get('shipTo') ?? saved.dropShipDest) : null;
+  mode2CustUid = dropShipDest ? euCode(p.get('customerUid') ?? saved.mode2CustUid) : null;
+  const enabled = key => p.has(key) ? p.get(key) !== '0' : saved[key] !== false;
+  lohnDirekt = enabled('lohnDirekt');
+  lohnRueck = enabled('lohnRueck');
+  lohnHome = enabled('lohnHome');
+  const theme = pick('theme', null, ['light','dark']);
+  if (theme) document.documentElement.setAttribute('data-theme', theme);
+  return countries;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -13641,7 +13800,7 @@ function handleURLParams() {
 // ═══════════════════════════════════════════════════════════════════════
 
 let qcState = { company: 'EPDE', dep: 'DE', dest: 'PL', transport: 'supplier', mode: '3p',
-                q4: ['FR', 'DE', 'NL', 'IT'], mePos: 2,
+                q4: ['FR', 'DE', 'NL', 'IT'], mePos: 2, cUid: null,
                 lohnSup: 'FI', lohnCon: 'PL', lohnCus: 'DE', lohnDirect: true, lohnRueck: true, lohnHome: true };
 
 // Länder alphabetisch sortiert (EU-27 + CH + GB)
@@ -14023,7 +14182,9 @@ function _qcBox4(s, role, company, vatIds, home) {
       const e = SAP_TAX_MAP[company]?.[home]?.['ic-acquisition'];
       b.type='ig-erwerb'; b.title='Innergem. Erwerb (IG-Erwerb)';
       b.taxInfo='0 % — IG-Erwerb (Erwerbsteuer, netto 0)';
-      b.sapCode=e?.in||null; b.sapDesc=e?.desc||null;
+      b.sapCode=s.sapReview ? null : e?.in||null;
+      b.sapDesc=s.sapReview ? null : e?.desc||null;
+      b.sapNote=s.sapReview || null;
       b.reqs=[`UID ${company} (${_myUid(home)})`, `UID Lieferant (${s.from})`, 'Erwerbsbesteuerung + Vorsteuerabzug'];
     } else if (t === 'rc') {
       const e = SAP_TAX_MAP[company]?.[pos]?.['rc'] || SAP_TAX_MAP[company]?.[home]?.['rc'];
@@ -14095,7 +14256,7 @@ function buildQuickCheck4() {
 
   const ctx = Object.freeze({
     mode: 4, s1, s2, s3, s4, dep, dest,
-    transport, mePosition: mePos, uidOverride: null,
+    transport, mePosition: mePos, uidOverride: null, cUid: qcState.cUid,
     vatIds:         Object.freeze({ ...vatIds }),
     company, companyHome: home,
     establishments: Object.freeze([...(co.establishments || [])]),
@@ -14134,16 +14295,23 @@ function buildQuickCheck4() {
     const outBox = boxes.find(b => b.role === 'out' && !b.isMoving);
     if (outBox) {
       outBox.type     = 'ig-lieferung';
-      outBox.title    = 'Steuerfreie EU-Lieferung — Dreiecksgeschäft (ig. Lieferung)';
-      outBox.taxInfo  = '0 % — ig. Lieferung, RC beim Empfänger (§ 25b UStG)';
+      outBox.title    = 'Dreiecksgeschäft · ruhende Lieferung';
+      outBox.taxInfo  = 'Kein Steuerausweis · Reverse Charge beim Empfänger (Art. 197 MwStSystRL)';
       outBox.sapCode  = sapEntry?.out || null;
       outBox.sapDesc  = sapEntry?.desc || null;
       outBox.sapNote  = sapEntry?.out ? null : `⚠ Kein SAP-Kennzeichen für Dreiecksgeschäft (${home})`;
-      outBox.reqs     = [`UID ${company} (${vatIds[home] || home})`, `UID Kunde (${outBox.to})`,
-                         '„Steuerschuldnerschaft geht auf Leistungsempfänger über" (§ 25b UStG)'];
+      outBox.reqs     = [`UID ${company} (${vatIds[home] || home})`, `UID Kunde (${dest})`,
+                         'Hinweis auf Dreiecksgeschäft und Steuerschuldnerschaft des Leistungsempfängers'];
       outBox.regRisk  = null;
       outBox.isDreieck = true;
     }
+  }
+  if (eng.movingIndex === 0 && mePos === 2 && !depIsThird && !destIsThird && dep !== dest) {
+    const purchase = boxes[0];
+    purchase.taxInfo = triangle ? 'Erwerb im Dreiecksgeschäft · Art. 141 MwStSystRL'
+      : `Ig. Erwerb in ${cn(dest)} · Besteuerung und Registrierung prüfen`;
+    purchase.reqs = [`UID Lieferant (${dep})`, `UID ${company} (${home})`,
+      triangle ? 'RC-Rechnung und ZM beachten' : 'Erwerbsbesteuerung im Bestimmungsland nachweisen'];
   }
 
   const engineRisks = (eng.risks?.risks || [])
@@ -14156,7 +14324,7 @@ function buildQuickCheck4() {
   const regRisks = [...new Set([...engineRisks, ...sapRisks])];
 
   return { mode4:true, mePos, boxes, parties:q4, movingIndex:eng.movingIndex,
-           triangle, iAmBeneficiary, regRisks, transport, company, home };
+           triangle, triangleReason:eng.triangle?.reason, iAmBeneficiary, regRisks, transport, company, home };
 }
 
 function renderQuickCheck() {
@@ -14284,7 +14452,7 @@ function renderQuickCheck() {
         `<option value="${c.code}" ${c.code === qcState.q4[i] ? 'selected' : ''}>${FLAGS[c.code] || ''} ${c.name}</option>`).join('');
       return `<div class="qc-field">
         <label class="qc-label">${partyLabel(i)}</label>
-        <select class="qc-select" onchange="qcState.q4[${i}]=this.value;renderQuickCheck()">${opts}</select>
+        <select class="qc-select" onchange="qcState.q4[${i}]=this.value;qcState.cUid=null;renderQuickCheck()">${opts}</select>
       </div>`;
     }).join('');
     // Transport (engine-sichere Teilmenge: Lieferant / Ich / Kunde)
@@ -14294,7 +14462,7 @@ function renderQuickCheck() {
       { v:'customer', l:'Kunde' },
     ].map(o => `<label class="qc-radio-label">
       <input type="radio" name="qc-transport" value="${o.v}" ${transport === o.v ? 'checked' : ''}
-             onchange="qcState.transport=this.value;renderQuickCheck()">${o.l}</label>`).join('');
+             onchange="qcState.transport=this.value;qcState.cUid=null;renderQuickCheck()">${o.l}</label>`).join('');
     // Registrierungs-Banner — unterdrückt, wenn ICH der mittlere Unternehmer des Dreiecks
     // bin (Vereinfachung greift für mich). Bin ich nicht der Beneficiary (z.B. RC-Empfänger
     // oder Erstlieferant), bleiben echte Registrierungspflichten sichtbar (wie im Hauptpfad).
@@ -14310,7 +14478,7 @@ function renderQuickCheck() {
     // Hinweise
     const risks4 = [...new Set(r4.regRisks)];
     const hints4 = (r4.iAmBeneficiary
-      ? [`✅ <strong>Dreiecksgeschäft</strong> (Art. 141 MwStSystRL) — du bist der mittlere Unternehmer: keine Registrierung im Bestimmungsland, Steuerschuld geht auf den Empfänger über (§ 25b UStG)`]
+      ? [`✅ <strong>Dreiecksgeschäft</strong> (Art. 141 MwStSystRL) — du bist der mittlere Unternehmer: keine Registrierung im Bestimmungsland, Steuerschuld geht auf den Empfänger über (Art. 197 MwStSystRL)`]
       : r4.triangle
         ? [`ℹ️ <strong>Dreiecksgeschäft</strong> (Art. 141 MwStSystRL) im Sinne der Kette anwendbar — entlastet jedoch den <em>mittleren</em> Unternehmer; in deiner Rolle gelten die Pflichten laut Rechnungs-Boxen` + (risks4.length ? '' : '')].concat(
             risks4.map(c => `📋 Registrierung in <strong>${_qcCountryName(c)}</strong> beantragen oder Steuerberater konsultieren`))
@@ -14324,18 +14492,24 @@ function renderQuickCheck() {
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
           <span class="qc-label" style="margin:0;">Meine Position:</span>
           <div class="qc-co-btns">
-            <button class="qc-co-btn ${qcState.mePos === 2 ? 'active' : ''}" onclick="qcState.mePos=2;renderQuickCheck()">U2 (B)</button>
-            <button class="qc-co-btn ${qcState.mePos === 3 ? 'active' : ''}" onclick="qcState.mePos=3;renderQuickCheck()">U3 (C)</button>
+            <button class="qc-co-btn ${qcState.mePos === 2 ? 'active' : ''}" onclick="qcState.mePos=2;qcState.cUid=null;renderQuickCheck()">U2 (B)</button>
+            <button class="qc-co-btn ${qcState.mePos === 3 ? 'active' : ''}" onclick="qcState.mePos=3;qcState.cUid=null;renderQuickCheck()">U3 (C)</button>
           </div>
           <span class="qc-label" style="margin:0 0 0 12px;">Gesellschaft:</span>
           <div class="qc-co-btns">
-            <button class="qc-co-btn ${company === 'EPDE'   ? 'active' : ''}" onclick="qcState.company='EPDE';renderQuickCheck()">EPDE</button>
-            <button class="qc-co-btn ${company === 'EPROHA' ? 'active' : ''}" onclick="qcState.company='EPROHA';renderQuickCheck()">EPROHA</button>
+            <button class="qc-co-btn ${company === 'EPDE'   ? 'active' : ''}" onclick="qcState.company='EPDE';qcState.cUid=null;renderQuickCheck()">EPDE</button>
+            <button class="qc-co-btn ${company === 'EPROHA' ? 'active' : ''}" onclick="qcState.company='EPROHA';qcState.cUid=null;renderQuickCheck()">EPROHA</button>
           </div>
         </div>
         <div class="qc-form-row">
           ${partyFields}
         </div>
+        ${r4.movingIndex === 0 && r4.parties[0] !== r4.parties[3] && !isNonEU(r4.parties[0]) && !isNonEU(r4.parties[3])
+          && (qcState.mePos === 2 || COMPANIES[company].vatIds[r4.parties[3]]) ?
+          `<div class="qc-field"><label class="qc-label" for="qcCUid">C · UID gegenüber B</label>
+            <select id="qcCUid" class="qc-select" onchange="qcState.cUid=this.value || null;renderQuickCheck()">
+              ${cUidOptions(r4.parties[2], r4.parties[3], qcState.cUid)}
+            </select></div>` : ''}
         <div class="qc-form-row">
           <div class="qc-field">
             <label class="qc-label">Transport</label>
@@ -14347,6 +14521,7 @@ function renderQuickCheck() {
 
       <div class="qc-divider"></div>
 
+      ${!r4.triangle && r4.movingIndex === 0 && r4.triangleReason ? `<div class="qc-hint qc-hint--warn">${r4.triangleReason}</div>` : ''}
       ${reg4}
 
       <div class="qc-moving-banner">📦 <strong>Bewegte Lieferung: L${r4.movingIndex + 1}</strong><span class="qc-moving-reason">${transport === 'supplier' ? 'Lieferant' : transport === 'customer' ? 'Kunde' : coLabel} organisiert Transport → L${r4.movingIndex + 1} bewegte Lieferung</span></div>
@@ -14537,61 +14712,9 @@ document.addEventListener('DOMContentLoaded', function init() {
   if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
   const _tb = $('themeBtn'); if (_tb) _tb.textContent = (savedTheme||'light') === 'dark' ? '☀' : '🌙';
 
-  // Load saved state from localStorage
-  const saved = loadState();
-
-  // URL params override saved state
-  handleURLParams();
-
-  // Party buttons sync — use explicit IDs, not index (btn2 may be hidden)
-  const modeToId = { 2:'partyBtn2', 3:'partyBtn3', 4:'partyBtn4', 5:'partyBtn5' };
-  document.querySelectorAll('#partyTopRow .party-btn, #partyBtn5').forEach(b => b.classList.remove('active'));
-  const activeBtn = $(modeToId[currentMode] || 'partyBtn3');
-  if (activeBtn) activeBtn.classList.add('active');
-  if (currentMode === 4) {
-    $('mePosSection').style.display = 'block';
-    document.querySelectorAll('.me-pos-btn').forEach(b => b.classList.toggle('active', parseInt(b.dataset.pos)===mePosition));
-  }
-
+  const countries = initialScenario();
   $('versionBadge').textContent = `v${TOOL_VERSION}`;
-  renderAll();
-
-  // Länderkette wiederherstellen — jetzt existieren die cp-*-Selects (von renderPickers).
-  // Priorität: URL (?countries=…, Share-Link H2) vor localStorage. Validierung gegen EU_MAP.
-  const _urlParams = new URLSearchParams(location.search);
-  const urlCountries = (_urlParams.get('countries') || '')
-    .split(',').map(c => c.trim().toUpperCase()).filter(c => EU_MAP[c]);
-  const restoreCountries = urlCountries.length ? urlCountries
-    : ((saved && Array.isArray(saved.countries)) ? saved.countries : []);
-  if (restoreCountries.length) {
-    if (currentMode === 5) {
-      // Lohnveredelung: die Länder stehen in lohnSup/lohnCon/lohnCus, nicht in cp-*.
-      // initLohnPanel() (in renderAll) hat die Selects gerade auf Defaults gesetzt.
-      const lohnIds = ['lohnSup', 'lohnCon', 'lohnCus'];
-      let lohnChanged = false;
-      restoreCountries.slice(0, 3).forEach((c, i) => {
-        const el = $(lohnIds[i]);
-        if (el && EU_MAP[c] && el.value !== c) { el.value = c; lohnChanged = true; }
-      });
-      if (lohnChanged) onLohnChange();   // Flaggen + Ergebnis neu rendern
-    } else {
-      let changed = false;
-      restoreCountries.forEach((c, i) => {
-        const el = $(`cp-${i}`);
-        if (el && EU_MAP[c] && el.value !== c) { el.value = c; changed = true; }
-      });
-      if (changed) onCC();   // Country-Change-Kaskade: Chain/Transport/UID/Result neu rendern
-    }
-  }
-
-  // UID-Override aus URL erneut anwenden: onCC() setzt selectedUidOverride zurück,
-  // daher NACH der Länder-Kaskade wiederherstellen (Share-Link ?uid=…).
-  const urlUid = _urlParams.get('uid');
-  if (urlUid) {
-    setState({ uidOverride: urlUid });
-    renderUidOverrideBlock();
-    renderResult();
-  }
+  renderAll(countries);
 
   showChangelogBanner();
   renderBMFBanner();

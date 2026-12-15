@@ -11,9 +11,9 @@ Art. 197 (Steuerschuld geht auf C über, Reverse Charge).
   > bloße Registrierung blocken lässt, ist bewusste Policy (D1) — Länderstand und
   > Belege: [`art141_dest_registration.md`](art141_dest_registration.md)
 - **(b)** Erwerb erfolgt zum Zweck der anschließenden Weiterlieferung
-- **(c)** C (Empfänger) sitzt im Bestimmungsland
-- **(d)** C wird als Steuerschuldner benannt (RC, Art. 197)
-- **(e)** Transport durch A oder B (nicht durch C)
+- **(c)** Direkte Warenbewegung aus einem anderen Mitgliedstaat als dem UID-Staat des Erwerbers, unter Beachtung von T‑646/24
+- **(d)** Der Abnehmer der anschließenden Lieferung ist im Bestimmungsland für Umsatzsteuerzwecke erfasst
+- **(e)** Der Abnehmer ist als Steuerschuldner nach Art. 197 bestimmt
 
 ## EuGH-Rechtsprechung
 - **C-247/21 Luxury Trust**: Fehlende Pflichtangaben auf Rechnung = materieller
@@ -31,8 +31,8 @@ Art. 197 (Steuerschuld geht auf C über, Reverse Charge).
 ## Implementierung — _detectTriangle4()
 - **last3**: `s2→s3→s4`, Bedingung: `movingIndex===1 && s4===dest && !bHasDestVat`
   → `deRecognized:true`, klassisch anerkannt
-- **first3**: `s1→s2→s3`, Bedingung: `movingIndex===0 && !bHasDestVat`
-  → `eugExtended:true`, auf EuG T-646/24 gestützt
+- Für **first3** muss L1 bewegt sein. B benötigt eine geeignete UID außerhalb des Abgangs- und Bestimmungslands. Die konservative Sperre bei eigener Ziel-UID von B bleibt bestehen. C muss seine Ziel-UID gegenüber B verwenden und D muss im selben Staat registriert sein. Der Sitz von C kann mit dem von B übereinstimmen.
+- Die Direktlieferung an D bei Weiterverkauf C → D ist unter diesen Voraussetzungen mit Art. 141 lit. c vereinbar. Siehe [EuG T‑646/24, Tenor 1](https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:62024TJ0646). Die vierte Partei ist hier ein Käufer. Ein reiner Bearbeitungsauftrag ist ein anderer Sachverhalt.
 - Primary = erstes `deRecognized`-Ergebnis, sonst erstes Ergebnis
 
 ## UID-Land-Check

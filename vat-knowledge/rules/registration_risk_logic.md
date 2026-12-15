@@ -32,10 +32,7 @@ Art. 41 MwStSystRL: Andere UID als dest verwendet → Doppelerwerb-Risiko.
 isMoving && iAmTheBuyer && dep !== dest
 && usedUidCountry !== dest && usedUidCountry !== dep && vatIds[usedUidCountry]
 ```
-`usedUidCountry` wird NUR bei `transport=middle` + `uidOverride`
-aus `ctx.uidOverride` bestimmt. In allen anderen Fällen = `companyHome`.
-`uidOverride` außerhalb von `transport=middle` hat keinen Einfluss
-auf Risk-Type C.
+Im 4P-Modus gilt die von B für L1 gewählte UID auch dann, wenn A den Transport veranlasst. Eine andere eigene UID ersetzt keine Ziel-UID von C. Bei bestätigtem `first3` verweist der Rechner auf die Rechnungs- und Meldepflichten. Bleibt der Erwerb mangels Registrierung offen, unterdrückt `sapReview` die automatische Empfehlung eines Heimat-Erwerbskennzeichens.
 
 ### (D) rc-blocked — severity: 'warning'
 `_checkRCBlock()` positiv (blocked:true) + ich bin Verkäufer.
