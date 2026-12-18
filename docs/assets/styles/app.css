@@ -3260,3 +3260,20 @@ html.qc-active .qc-header-btn::after {
   .m2i-seg button { flex: 1; padding: 8px 6px; }
   .m2i-card { max-width: none; }
 }
+
+/* Einfuhr CH/LI. Auch auf kleinen Displays alle Prüfschritte sichtbar halten. */
+.swiss-import, .swiss-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  color: var(--tx-1);
+  line-height: 1.55;
+  font-size: .86rem;
+  overflow-wrap: anywhere;
+}
+.swiss-import .qc-select { width: 100%; min-height: 42px; font-size: 1rem; }
+.swiss-import label { cursor: pointer; }
+.swiss-import input { vertical-align: middle; }
+.swiss-import .qc-select:focus-visible { outline: 2px solid var(--green); }
+.swiss-result .qc-invoice-tax { font-size: .84rem; }
+.swiss-result .qc-sap-row { margin: 6px 0; }
