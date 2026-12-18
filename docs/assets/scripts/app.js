@@ -15,6 +15,7 @@ const COMPANIES = {
   EPROHA: {
     name: 'EPROHA',
     home: 'AT',
+    swissImportPermit: true, // Bewilligung Ausland für EPROHA, Anwendung je Sendung prüfen
     establishments: ['AT'],       // Nur AT = echter Sitz/Betriebsstätte; DE = Direktregistrierung (keine Niederlassung)
     vatIds: {
       AT:'ATU36513402', DE:'DE248554278', CH:'CHE-113.857.016 MWST',
@@ -227,6 +228,8 @@ let activeRpaSupply   = 0;
 let uidPanelOpen      = false;
 let dropShipDest      = null;   // Mode 2: Warenempfänger-Land bei Drop-Shipment (null = kein Drop-Shipment)
 let mode2CustUid      = null;   // Mode 2 Drittland-Kunde: Land der vom Kunden vorgelegten EU-UID (null = keine EU-UID)
+const emptySwissChoice = () => ({swissImporter:'unknown', swissWaiver:false, swissConflict:false});
+let swissChoice = emptySwissChoice();
 let importerRole      = 'self';  // Drittland-Einfuhr: wer ist Einführer? 'self' (wir/DDP) | 'customer' (EXW/FCA/DAP) | 'supplier' (Lieferant DDP)
 let mode2Incoterm     = 'dap';   // Mode 2 Drittland-Export (CH/GB): gewählter Incoterm-Fall 'dap' (DAP/EXW, Normalfall) | 'ddp' (Option)
 
@@ -4951,54 +4954,9 @@ function analyze2() {
     📦 EPROHA · ${isAbholung ? 'Abholung durch Kunden ab AT-Lager' : 'Direktlieferung ab AT-Lager / AT-Werk'} → ${flag(dest)} ${cn(dest)}
   </div>`;
 
-  // ── AT → CH ────────────────────────────────────────────────────────────────
-  if (dest === 'CH' && !euGoodsRecipient) {
-    html += `<div style="font-family:'IBM Plex Mono',monospace;font-size:0.72rem;color:var(--amber);margin-bottom:16px;padding:12px 16px;background:rgba(251,191,36,0.06);border:1px solid rgba(251,191,36,0.25);border-radius:8px;">
-      🇨🇭 <strong>Drittland-Transaktion</strong> – Schweiz ist kein EU-Mitglied (MWST-Info 22 ESTV). Keine MwStSystRL.
-    </div>`;
-
-    html += buildMode2IncoExport('CH');
-
-    html += `<div class="hints">`;
-    html += rH({type:'info', icon:'🛃', text:`AT-Ausfuhr: Anmeldung in AT via <strong>e-dec / ATLAS</strong>. Zolltarifnummer (KN-Code) erforderlich. Ausfuhrbestätigung aufbewahren (§ 7 UStG AT).`});
-    html += rH({type:'info', icon:'📄', text:`CH-EU Freihandelsabkommen (FHA 1972): Bei EU-Ursprungsware kann Zoll entfallen – Ursprungsnachweis <strong>EUR.1</strong> oder Lieferantenerklärung erforderlich.`});
-    html += rH({type:'info', icon:'△', text:`Dreiecksgeschäft nicht anwendbar – Schweiz ist kein EU-Mitglied.`});
-    html += `</div>`;
-
-    // EXW-Ausführerfalle: CH-Kunde kann nicht Ausführer der EU-Anmeldung sein.
-    if (isAbholung) html += `<div class="hints">${_exwExportHint('CH')}</div>`;
-
-    // Konsignationslager CH — thematisch DDP-Welt (EPROHA = Einführer + CH-Registrierung).
-    // Nur bei DDP prominent; bei DAP/EXW (Kunde = Einführer) nur dezenter Verweis.
-    if (mode2Incoterm === 'ddp') {
-      html += buildKonsiLagerCH(myCHVat, 'AT');
-    } else {
-      html += `<div class="hints">${rH({type:'info', icon:'🏭', text:`<strong>Alternative: Konsignationslager CH</strong> — Ware ins CH-Lager einlagern und erst bei Entnahme inländisch verkaufen (8,1 % CH-MWST). Setzt — wie DDP — eine CH-Registrierung voraus. Für Details auf <strong>DDP</strong> umschalten.`})}</div>`;
-    }
-
-  // ── AT → LI (Liechtenstein = gemeinsamer Schweizer MWST-Raum, wie CH) ───────
-  } else if (dest === 'LI' && !euGoodsRecipient) {
-    html += `<div style="font-family:'IBM Plex Mono',monospace;font-size:0.72rem;color:var(--amber);margin-bottom:16px;padding:12px 16px;background:rgba(251,191,36,0.06);border:1px solid rgba(251,191,36,0.25);border-radius:8px;">
-      🇱🇮 <strong>Drittland-Transaktion</strong> – Liechtenstein bildet mit der Schweiz einen <strong>gemeinsamen MWST-Raum</strong> (Zollvertrag 1923; Schweizer MWSTG gilt in LI). EPROHAs CH-Registrierung deckt LI mit ab. Keine MwStSystRL.
-    </div>`;
-
-    html += buildMode2IncoExport('LI');
-
-    html += `<div class="hints">`;
-    html += rH({type:'info', icon:'🛃', text:`AT-Ausfuhr: Anmeldung in AT via <strong>e-dec / ATLAS</strong>. Zolltarifnummer (KN-Code) erforderlich. Ausfuhrbestätigung aufbewahren (§ 7 UStG AT). Verzollung an der Grenze zum Schweizer MWST-Raum (BAZG).`});
-    html += rH({type:'info', icon:'📄', text:`CH/LI-EU Freihandelsabkommen (FHA 1972): Bei EU-Ursprungsware kann Zoll entfallen – Ursprungsnachweis <strong>EUR.1</strong> oder Lieferantenerklärung erforderlich.`});
-    html += rH({type:'info', icon:'△', text:`Dreiecksgeschäft nicht anwendbar – Liechtenstein ist kein EU-Mitglied.`});
-    html += `</div>`;
-
-    // EXW-Ausführerfalle: LI-Kunde kann nicht Ausführer der EU-Anmeldung sein.
-    if (isAbholung) html += `<div class="hints">${_exwExportHint('LI')}</div>`;
-
-    // Konsignationslager im Schweizer MWST-Raum — wie CH nur bei DDP prominent.
-    if (mode2Incoterm === 'ddp') {
-      html += buildKonsiLagerCH(myCHVat, 'AT');
-    } else {
-      html += `<div class="hints">${rH({type:'info', icon:'🏭', text:`<strong>Alternative: Konsignationslager CH/LI</strong> — Ware ins CH/LI-Lager einlagern und erst bei Entnahme inländisch verkaufen (8,1 % MWST). Setzt — wie DDP — die CH-Registrierung voraus (deckt LI mit ab). Für Details auf <strong>DDP</strong> umschalten.`})}</div>`;
-    }
+  if (isCH(dest) && !euGoodsRecipient) {
+    html += renderSwiss(swissPlan(getState()));
+    if (isAbholung) html += _exwExportHint(dest);
 
   // ── AT → AT + Drop-Shipment (Warenempfänger ≠ AT) ─────────────────────────
   } else if (dest === 'AT' && dropShipDest && dropShipDest !== 'AT') {
@@ -5833,73 +5791,146 @@ function analyzeGBImport(ctx) {
   return html;
 }
 
-function buildCHExportResult(ctx, eng) {
-  const { dep, dest, s1, s2, s4 } = ctx;
-  const isAT = COMPANIES[currentCompany].home === 'AT';
-  const myCode = COMPANIES[currentCompany].home;
-  const movingL1 = eng.movingIndex === 0;
-  const exportLaw = isAT ? '§ 7 UStG AT / Art. 146 MwStSystRL' : '§ 6 UStG / Art. 146 MwStSystRL';
-  const exporterCode = movingL1 ? s1 : s2;
-  // Exporteur = Partei auf der bewegten Lieferung. In der 3P-Kette bin ich (EPDE/EPROHA)
-  // der Zwischenhändler (s2) → Exporteur bin ich nur, wenn die ZWEITE Lieferung (L2)
-  // bewegt ist. Bei bewegter L1 exportiert der Vorlieferant (s1). Ein Länder-Vergleich
-  // (exporterCode === myCode) wäre falsch, wenn Vorlieferant und ich im selben Land
-  // sitzen (z.B. DE→DE→GB).
-  const isIExporter = !movingL1;
-  const myCHVat = COMPANIES[currentCompany].vatIds['CH'];
+// EU → CH/LI. Die Bewilligung gehört zur Gesellschaft, der Importeur zur Sendung.
+// Verzicht und Wahl nie aus Incoterm, Transport, UID oder einem anderen Fall ableiten.
+function swissRoute(s) {
+  return [2,3,4].includes(s.mode) && s.countries.length === s.mode &&
+    !isNonEU(s.countries[0]) && isCH(s.countries.at(-1)) && !(s.mode === 2 && s.dropShipDest);
+}
 
-  let html = '';
-  buildResultContextBar(s1, s2, null, s4);
+function swissKey(s) {
+  return [s.company, s.mode, s.mePos, s.transport, ...s.countries].join('/');
+}
 
-  // Drittland-Status-Ampel (prominent am Kopf, wie EU-Ampel)
-  html += buildDrittlandStatus(ctx);
-
-  // ── Warenfluss-Diagramm ───────────────────────────────────────────────────
-  const _chParties = [{code:s1,role:'Lieferant'},{code:s2,role:'Zwischenhändler'},{code:s4,role:'Kunde (CH)'}];
-  html += buildFlowDiagram(_chParties, movingL1?0:1, dep, dest, false, -1, -1);
-
-  // ── Kurzbeschreibung mit SAP-Codes ────────────────────────────────────────
-  html += buildKurzbeschreibung(ctx, eng);
-
-  html += `<div class="hints" data-component="buildCHExportResult" style="margin-bottom:12px;">`;
-
-  html += rH({type:'warn', icon:'🛃', text:
-    `<strong>Ausfuhrnachweis Pflicht (${exportLaw})</strong><br>
-    Steuerbefreiung 0% nur mit: <strong>EX-Ausfuhranmeldung (ATLAS/AES)</strong> + amtlichem Ausgangsvermerk.<br>
-    Gelangensbestätigung reicht NICHT — nur Zollausgangsbestätigung gilt (§ 17a–17d UStDV).`
-  });
-
-  if (isIExporter) {
-    html += rH({type:'info', icon:'📋', text:
-      `<strong>Du bist Exporteur</strong> → Ausfuhranmeldung in ${isAT ? 'AT' : 'DE'} stellen (oder Spediteur/Zollagent).<br>
-      Ausgangsvermerk aufbewahren (10 Jahre Mindestfrist).`
-    });
+function swissPlan(s) {
+  if (!swissRoute(s)) return null;
+  const {company, mode, countries, transport, mePos} = s;
+  const dep = countries[0], dest = countries.at(-1);
+  const co = COMPANIES[company], map = SAP_TAX_MAP[company];
+  const pickup = transport === 'customer', direct = mode === 2;
+  const permit = co.swissImportPermit && co.vatIds.CH;
+  const options = {unknown:'Weiß ich nicht'};
+  if (!pickup || mode === 4) options.self = 'Wir (' + company + ') im eigenen Namen';
+  options.customer = mode === 4 ? 'Endkunde D' : 'Unser Kunde';
+  if (!direct && (!pickup || mode === 4)) options.supplier = mode === 4 ? 'Lieferant A' : 'Unser Lieferant';
+  const role = Object.hasOwn(options, s.swissImporter) ? s.swissImporter : 'unknown';
+  const plan = {options, role, dep, dest, pickup, company, mode, countries, mePos,
+    title:'Einfuhr klären', note:'', purchase:null, sale:null, customs:null};
+  if (mode === 4) {
+    plan.note = 'Vier Parteien · ' + countries.join(' → ') + ' · ' + company + ' ist ' +
+      (mePos === 3 ? 'C' : 'B') + '. Bitte alle drei Rechnungen und den Wertnachweis mit FI prüfen. Welche Lieferung führt zur Einfuhr?';
+    return plan;
+  }
+  if (pickup && (s.swissConflict || ['self','supplier'].includes(s.swissImporter))) {
+    plan.note = 'Widerspruch bei Kundenabholung. DDP oder eine Einfuhr durch uns bzw. den Lieferanten passt hier nicht. Transport prüfen und Importeur neu wählen.';
+    plan.role = 'unknown';
+    return plan;
+  }
+  if (role === 'unknown') {
+    plan.note = 'Bitte Logistik oder Spedition fragen, wer als Importeur angemeldet wird. Bis zur Klärung kein Steuerkennzeichen übernehmen.';
+    return plan;
+  }
+  if (role === 'supplier') {
+    plan.note = 'Lieferant importiert. FI muss mit der Spedition klären, welche Rechnung zur Einfuhr gehört und ob die folgenden Lieferungen im Inland steuerpflichtig sind.';
+    return plan;
+  }
+  if (role === 'self' && !permit) {
+    plan.note = 'Für ' + company + ' sind CH-Registrierung und Bewilligung nicht gemeinsam hinterlegt. Vor der Faktura mit FI klären.';
+    return plan;
+  }
+  plan.waiver = !!permit && role === 'customer' && !pickup;
+  if (plan.waiver && !s.swissWaiver) {
+    plan.note = 'Der Verzicht auf die Einfuhr im eigenen Namen muss bei der Einfuhr auf der Kundenrechnung oder dem zulässigen Ersatzwertnachweis stehen. Vorher mit der Spedition klären.';
+    return plan;
+  }
+  const ownExport = direct || pickup;
+  const uid = co.vatIds[dep];
+  const exportCode = uid && map[dep]?.export?.out;
+  const review = 'SAP-Kennzeichen mit FI klären.';
+  const proof = 'Steuerfreie Ausfuhr ab ' + dep + ' nur bei erfüllten Voraussetzungen und mit Ausfuhrnachweis.';
+  if (!direct) {
+    if (pickup) {
+      const code = uid && map[dep]?.domestic?.in;
+      plan.purchase = {code, text:'Inlandseinkauf in ' + dep + '. ' +
+        (code ? 'Bei ' + rate(dep) + ' % lokaler USt und korrekter Rechnung Vorsteuerabzug prüfen.' : 'Lokale Steuer und Registrierung mit FI prüfen.')};
+    } else {
+      plan.purchase = {text:(transport === 'supplier'
+        ? 'Der Lieferant versendet direkt. Seine Ausfuhrrechnung ab ' + dep + ' prüfen. '
+        : 'Zuordnung der Ausfuhr und Steuerpflicht in ' + dep + ' prüfen. ') + review};
+    }
+  }
+  if (role === 'self') {
+    plan.title = company + ' importiert im eigenen Namen';
+    plan.sale = {code:map[dest]?.domestic?.out, text:'8,1 % Schweizer MWST bei normal besteuerter Ware. CH-UID ' + co.vatIds.CH + '.'};
+    plan.note = 'Gilt, wenn die Spedition die Ware für diese Sendung mit unserer Bewilligung auf unseren Namen anmeldet.';
+    plan.customs = 'Einfuhrsteuer separat anhand der Veranlagungsverfügung MWST prüfen. Vorsteuerabzug nur bei erfüllten Voraussetzungen.';
+    if (direct) plan.internal = proof + ' Interne Zuordnung ' + (exportCode || review) + '. Keine zweite Kundenrechnung.';
   } else {
-    html += rH({type:'info', icon:'📋', text:
-      `<strong>Dein Vorlieferant (${cn(s1)}) ist Exporteur</strong><br>
-      → Fordere den Ausgangsvermerk als Belegnachweis für deine 0%-Rechnung an.`
-    });
+    plan.title = 'Der Kunde importiert';
+    plan.note = pickup ? 'Der Kunde holt selbst ab oder beauftragt den Abholer. EU-Ausführer und Ausgangsvermerk vorab klären.'
+      : (plan.waiver ? 'Dokumentierten Verzicht zusammen mit dem Einfuhrnachweis aufbewahren.' : 'Kundeneinfuhr anhand der Zollunterlagen prüfen.');
+    plan.sale = {code:ownExport ? exportCode : null, text:'Keine Schweizer Inlandsteuer. ' +
+      (ownExport ? proof + (exportCode ? ' ' + dep + '-UID ' + uid + '.' : ' Registrierung und ' + review)
+        : 'Behandlung in ' + dep + ' und ' + review)};
+    plan.customs = 'Der Kunde ist Importeur. Keine Einfuhrsteuer als eigene Vorsteuer buchen.';
   }
+  return plan;
+}
 
-  if (!movingL1) {
-    html += rH({type:'info', icon:'📦', text:
-      `<strong>L1 (ruhend in ${cn(dep)}): ${rate(dep)}% ${cn(dep)}-MwSt</strong><br>
-      Lieferort L1 = ${cn(dep)} (Belegenheit der Ware vor Transport). Normale Inlandsrechnung.`
-    });
+function swissRows(p) {
+  const row = (label, item) => item ? `<div class="qc-invoice-box">
+    <div class="qc-invoice-hdr">${label}</div>
+    ${item.code ? `<div class="qc-sap-row">SAP-Vorschlag <strong class="qc-sap-badge">${item.code}</strong></div>` : ''}
+    <div class="qc-invoice-tax">${item.text}</div></div>` : '';
+  return `<section class="swiss-result" aria-live="polite">
+    <div class="qc-hint qc-hint--warn"><strong>${p.title}</strong><br>${p.note}</div>
+    ${row('Eingangsrechnung · A → B', p.purchase)}
+    ${row(p.mode === 2 ? 'Kundenrechnung · A → B' : 'Kundenrechnung · B → C', p.sale)}
+    ${row('Zollbeleg · Einfuhrsteuer', p.customs && {text:p.customs})}
+    ${row('Interne Ausfuhr', p.internal && {text:p.internal})}
+  </section>`;
+}
+
+function renderSwiss(p, quick = false) {
+  const id = quick ? 'qcSwissImporter' : 'swissImporter';
+  return `<section class="swiss-import" data-component="swissImport">
+    <label for="${id}"><strong>Wer wird bei der Einfuhr ${p.dest === 'LI' ? 'nach Liechtenstein' : 'in die Schweiz'} als Importeur angemeldet?</strong></label>
+    <select class="qc-select" id="${id}" onchange="setSwissImporter(this.value,${quick})">
+      ${Object.entries(p.options).map(([v,label]) => `<option value="${v}"${p.role === v ? ' selected' : ''}>${label}</option>`).join('')}
+    </select>
+    <div>Siehe Verzollungsauftrag oder Feld „Importeur“ auf dem Zollbeleg. Lieferbedingung und Warenempfänger allein reichen nicht aus.</div>
+    ${p.waiver ? `<label><input id="${id}Waiver" type="checkbox" ${p.sale ? 'checked' : ''}
+      onchange="setSwissImporter('customer',${quick},this.checked)"> Verzicht bei der Einfuhr auf Kundenrechnung oder Ersatzwertnachweis dokumentiert</label>` : ''}
+    ${swissRows(p)}
+  </section>`;
+}
+
+function setSwissImporter(role, quick = false, waiver = false) {
+  const choice = {swissImporter:role, swissWaiver:role === 'customer' && waiver, swissConflict:false};
+  if (quick) {
+    Object.assign(qcState, choice);
+    renderQuickCheck();
+  } else {
+    swissChoice = choice;
+    saveState();
+    renderResult();
   }
+  $((quick ? 'qcSwissImporter' : 'swissImporter') + (waiver ? 'Waiver' : ''))?.focus();
+}
 
-  html += rH({type:'info', icon:'🤝', text:
-    `<strong>CH-EU Freihandelsabkommen (FHA 1972)</strong><br>
-    Bei EU-Ursprungsware kann Zoll entfallen → <strong>EUR.1 Warenverkehrsbescheinigung</strong> oder Lieferantenerklärung erforderlich.`
-  });
-
-  // Kunde holt selbst ab → EXW-Ausführerfalle (dest = CH oder LI).
-  if (getCanonicalTransport() === 'customer') html += _exwExportHint(dest);
-
-  html += `</div>`;
-  html += _importerToggle('CH', 'export', movingL1);
-  html += buildLegalRefs(['chain'], true);
-  return html;
+function renderSwissExpert(p) {
+  const rule = p.mode === 4 ? 'Jede Lieferstufe einzeln prüfen. Der Importeur allein bestimmt die Behandlung der gesamten Kette nicht.'
+    : p.pickup ? 'Bei echter Kundenabholung ist die Unterstellungserklärung Ausland für diese Lieferung ausgeschlossen.'
+    : 'Die Unterstellungserklärung Ausland kann bei Versand oder Beförderung den Lieferort ins Inland verlagern. Bewilligung, Anwendung und allfälligen Verzicht je Sendung prüfen.';
+  const basis = p.mode === 3 && p.sale ? 'Regelmäßige Bemessungsgrundlage der Einfuhrsteuer ist das Entgelt ' +
+    (p.role === 'self' ? 'A → B' : 'B → C') + ' einschließlich der maßgeblichen Kosten bis zum Bestimmungsort.' : '';
+  $('tab-begrundung').innerHTML = `<div class="swiss-import"><strong>${p.title}</strong>${rule} ${basis}
+    <div>Art. 7 MWSTG · Art. 3 MWSTV · <a href="https://www.bazg.admin.ch/dam/de/sd-web/d7r6pqf2PITE/richtlinie-importeur-de.pdf#page=23" target="_blank" rel="noopener">BAZG R-69-01, Ziff. 2.3.2</a>
+    · <a href="https://www.estv.admin.ch/dam/de/sd-web/YJrewpCOFr8a/mwst-form-1235-1236-02-de.pdf" target="_blank" rel="noopener">ESTV-Bewilligung</a></div></div>`;
+  $('tab-invoice').innerHTML = swissRows(p);
+  $('tab-melde').innerHTML = `<div class="swiss-import"><strong>${p.title}</strong>${p.note}
+    ${p.sale ? `<div>${p.role === 'self' ? 'Inlandumsatz in der Schweizer MWST-Abrechnung erfassen.' : 'Keine Schweizer Inlandsteuer auf der Kundenrechnung.'} ${p.customs}</div>
+      <div>Keine Zusammenfassende Meldung für die Ausfuhr. Umsatzsteuererklärung in ${p.dep} und Ausfuhrbelege je Lieferstufe prüfen.</div>` : 'Keine automatische Meldeempfehlung.'}</div>`;
 }
 
 function buildGBExportResult(ctx, eng) {
@@ -7277,10 +7308,10 @@ function analyze() {
       hideVergleichTab();
       return;
     }
-    // EU→CH/LI (Export-Reihengeschäft): Engine für Transportzuordnung, dann CH-Export-Renderer
+    // EU → CH/LI. Auch die 4P-Ansicht muss alle Beteiligten erhalten.
     if (isCH(ctx.dest) && !isCH(ctx.dep)) {
-      const engCH = VATEngine.run(ctx);
-      html = buildCHExportResult(ctx, engCH);
+      const plan = swissPlan(getState());
+      html = plan ? renderSwiss(plan) : '<div class="qc-hint qc-hint--warn">Drittland an Drittland. Einfuhr und Ausfuhr mit FI prüfen.</div>';
       document.getElementById('resultContent').innerHTML = html;
       el.scrollIntoView({ behavior:'smooth', block:'start' });
       setTimeout(() => { const b = document.getElementById('stickyResultBtn'); if (b) b.classList.add('visible'); }, 600);
@@ -10112,7 +10143,7 @@ const OUTPUT_TESTS = [
     id: 'OT-3RD-IMPORTER-TOGGLE-LABELS',
     name: 'Einführer-Toggle (3P): Rollen-Label + Incoterm nur als Indiz, kein „Kunde (DAP/EXW)"',
     setup() { currentCompany='EPROHA'; MY_VAT_IDS=COMPANIES['EPROHA'].vatIds; currentMode=3; importerRole='customer'; },
-    run() { document.getElementById('resultContent').innerHTML = _importerToggle('CH','export',false); },
+    run() { document.getElementById('resultContent').innerHTML = _importerToggle('GB','export',false); },
     expect: [
       { contains: 'Indiz für den Einführer', desc: 'Incoterm-Abgrenzung zur Transportzuordnung' },
       { contains: 'Art. 36a MwStSystRL', desc: 'Verweis auf das Transport-Feld' },
@@ -10407,15 +10438,19 @@ const OUTPUT_TESTS = [
     ],
   },
   {
-    id: 'OT-3RD-CH-EXP-DDP',
-    name: 'CH-Export DDP (Wir): EU-Ausfuhr A0 + CH-Inlandslieferung B5',
-    setup() { currentCompany='EPROHA'; MY_VAT_IDS=COMPANIES['EPROHA'].vatIds; currentMode=3; importerRole='self'; },
-    run() { document.getElementById('resultContent').innerHTML = _importerConsequence('CH','export'); },
+    id: 'OT-3RD-CH-EXP-SELF',
+    name: 'IT → EPROHA → CH mit Einfuhr durch B und Versand durch A',
+    setup() {},
+    run() {
+      document.getElementById('resultContent').innerHTML = renderSwiss(swissPlan({
+        company:'EPROHA', mode:3, countries:['IT','AT','CH'], mePos:2, transport:'supplier', swissImporter:'self'
+      }));
+    },
     expect: [
-      { contains: 'A0', desc: 'EU-Ausfuhr eigener Ware 0% (AT)' },
-      { contains: 'B5', desc: 'CH-Inlandslieferung 8,1% Ausgang' },
-      { contains: 'Art. 67 MWSTG', desc: 'CH-Steuervertreter' },
+      { contains:'B5', desc:'CH-Verkauf zum Normalsatz' },
+      { contains:'Veranlagungsverfügung', desc:'Einfuhrsteuer separat prüfen' },
     ],
+    notExpect: [{ contains:'A0', desc:'Keine eigene AT-Ausfuhr ab Italien' }],
   },
   {
     id: 'OT-3RD-CH-IMP-TOGGLE',
@@ -10547,8 +10582,8 @@ function runOutputTests() {
     { id:'QC-06', name:'AT→EPROHA→DE, Kunde holt ab → L2 IG-Lief. ab AT = AF; L1 ruhend V2', company:'EPROHA', dep:'AT', dest:'DE', transport:'customer', movingL1:false, triangle:false, l1Type:'resting', l1Sap:'V2', l2Type:'ig-lieferung', l2Sap:'AF' },
     // ── Drittland: kein Dreieck (Bug #2), Ausfuhr folgt bewegter Lieferung (Bug #1), SAP aus Abgangsland (Bug #3) ──
     { id:'QC-07', name:'DE→EPDE→CH, Lieferant → L1 Ausfuhr (Vorlief.), L2 ruhend CH, kein Dreieck', company:'EPDE', dep:'DE', dest:'CH', transport:'supplier', movingL1:true, triangle:false, l1Type:'export', l2Type:'resting' },
-    { id:'QC-08', name:'DE→EPROHA→CH, Kunde holt ab → L2 Ausfuhr ab DE = D0', company:'EPROHA', dep:'DE', dest:'CH', transport:'customer', movingL1:false, triangle:false, l2Type:'export', l2Sap:'D0' },
-    { id:'QC-09', name:'DE→EPDE→CH, Kunde holt ab → L2 Ausfuhr = G0', company:'EPDE', dep:'DE', dest:'CH', transport:'customer', movingL1:false, triangle:false, l2Type:'export', l2Sap:'G0' },
+    { id:'QC-08', name:'DE→EPROHA→CH, Kunde holt ab → L2 Ausfuhr ab DE = D0', company:'EPROHA', dep:'DE', dest:'CH', transport:'customer', importer:'customer', movingL1:false, triangle:false, l2Type:'export', l2Sap:'D0' },
+    { id:'QC-09', name:'DE→EPDE→CH, Kunde holt ab → L2 Ausfuhr = G0', company:'EPDE', dep:'DE', dest:'CH', transport:'customer', importer:'customer', movingL1:false, triangle:false, l2Type:'export', l2Sap:'G0' },
     { id:'QC-10', name:'DE→EPDE→GB, Kunde holt ab → L2 Ausfuhr = G0, kein Dreieck', company:'EPDE', dep:'DE', dest:'GB', transport:'customer', movingL1:false, triangle:false, l2Type:'export', l2Sap:'G0' },
     { id:'QC-11', name:'CH→EPROHA→CH, CH-Inland: beide Lieferungen CH-MWST 8,1 %', company:'EPROHA', dep:'CH', dest:'CH', transport:'supplier', l1Type:'ch-inland', l1Sap:'IB', l2Type:'ch-inland', l2Sap:'B5' },
     { id:'QC-12', name:'CH→EPDE→DE, Einfuhr: L1 Import (EUSt), L2 ruhend DE = DS', company:'EPDE', dep:'CH', dest:'DE', transport:'supplier', movingL1:true, triangle:false, l1Type:'import', l2Type:'resting', l2Sap:'DS' },
@@ -10560,6 +10595,8 @@ function runOutputTests() {
     const errs = [];
     try {
       qcState.company = t.company; qcState.dep = t.dep; qcState.dest = t.dest; qcState.transport = t.transport; qcState.mode = '3p';
+      qcState.swissImporter = t.importer || 'unknown';
+      qcState.swissWaiver = false;
       const r = buildQuickCheck();
       if (t.movingL1 !== undefined && r.movingL1 !== t.movingL1) errs.push(`movingL1: erwartet ${t.movingL1}, erhalten ${r.movingL1}`);
       if (t.triangle !== undefined && r.triangle !== t.triangle) errs.push(`triangle: erwartet ${t.triangle}, erhalten ${r.triangle}`);
@@ -10823,6 +10860,7 @@ function getState() {
     uidOverride: selectedUidOverride,
     cUid: currentMode === 4 ? selectedCUid : null,
     dropShipDest, mode2CustUid, lohnDirekt, lohnRueck, lohnHome,
+    ...swissChoice,
     importerRole: importerRole,
     mode2Incoterm: mode2Incoterm,
     lang: currentLang,
@@ -10898,6 +10936,7 @@ function setLang(lang, btn) {
 
 // ── Company ──────────────────────────────────────────────────────────
 function setCompany(co, btn) {
+  swissChoice = emptySwissChoice();
   currentCompany = co;
   MY_VAT_IDS = COMPANIES[co].vatIds;
   selectedUidOverride = selectedCUid = null;
@@ -11483,6 +11522,7 @@ function buildVergleichTab(baseCtx, baseEng) {
 
 // ── Reset ────────────────────────────────────────────────────────────
 function resetAll() {
+  swissChoice = emptySwissChoice();
   setState({ uidOverride: null, cUid: null, mode: 3, mePos: 2, transport: 'supplier' });
   try { localStorage.removeItem('rgr_v4_state'); } catch(e) {}
   // reset party buttons
@@ -11492,7 +11532,8 @@ function resetAll() {
 }
 
 // ── Share link ───────────────────────────────────────────────────────
-function shareUrl(state = getState()) {
+function shareUrl(state = activeTab === 'quickcheck' && swissRoute(quickScenario()) ? quickScenario() : getState()) {
+  const swiss = swissRoute(state);
   const params = new URLSearchParams({
     co: state.company,
     mode: state.mode,
@@ -11502,9 +11543,13 @@ function shareUrl(state = getState()) {
     ...(state.uidOverride ? {uid: state.uidOverride} : {}),
   });
   if (state.mode === 4 && state.cUid) params.set('cUid', state.cUid);
-  if (state.importerRole !== 'self') params.set('importer', state.importerRole);
+  if (swiss) {
+    params.set('importer', state.swissImporter || 'unknown');
+    if (state.swissWaiver) params.set('waiver', '1');
+    if (state.swissConflict) params.set('inco', 'ddp');
+  } else if (state.importerRole !== 'self') params.set('importer', state.importerRole);
   if (state.mode === 2) {
-    params.set('inco', state.mode2Incoterm);
+    if (!swiss) params.set('inco', state.mode2Incoterm);
     if (state.dropShipDest) params.set('shipTo', state.dropShipDest);
     if (state.mode2CustUid) params.set('customerUid', state.mode2CustUid);
   }
@@ -11584,6 +11629,7 @@ function updateModeBadge(n) {
 }
 
 function setParties(n, btn) {
+  swissChoice = emptySwissChoice();
   // Mode 2 only available for EPROHA
   if (n === 2 && currentCompany !== 'EPROHA') return;
 
@@ -11652,6 +11698,7 @@ function syncPartyButtons() {
 }
 
 function setMePos(btn) {
+  swissChoice = emptySwissChoice();
   selectedUidOverride = selectedCUid = null;
   mePosition = parseInt(btn.dataset.pos);
   document.querySelectorAll('.me-pos-btn').forEach(b => b.classList.remove('active'));
@@ -11667,6 +11714,7 @@ function setMePos(btn) {
 
 // ── Country change ────────────────────────────────────────────────────
 function onCC() {
+  swissChoice = emptySwissChoice();
   selectedUidOverride = selectedCUid = null;
   saveState();
   renderChain();
@@ -11774,6 +11822,7 @@ function renderChain() {
 
 // ── Transport ──────────────────────────────────────────────────────────
 function setT(t) {
+  swissChoice = emptySwissChoice();
   setState({ transport: t, uidOverride: null, cUid: null });
   saveState();
   renderTransport();
@@ -11848,6 +11897,7 @@ function renderUidOverrideBlock() {
   const countries = getSelectedCountries();
   const dep = countries[0];
   const dest = countries[countries.length-1];
+  if (swissRoute(getState())) { $('uidOverrideSection').style.display = 'none'; return; }
   // Drittland-Einfuhr (dep = nonEU): kein ig. Vorgang → Art. 36a nicht anwendbar
   if (currentMode === 3 && isNonEU(dep)) { $('uidOverrideSection').style.display = 'none'; return; }
   const home = COMPANIES[currentCompany].home;
@@ -11913,6 +11963,10 @@ function renderUIDInline() {
   const el = $('uidInlineGrid');
   if (!el) return;
   const countries = getSelectedCountries();
+  if (swissRoute(getState())) {
+    el.innerHTML = '<div class="uid-inline-note">Die passende UID steht nach Klärung der Einfuhr im Ergebnis.</div>';
+    return;
+  }
   // Drittland-Einfuhr (Abgangsland = nonEU): "Als Käufer (L1)" wäre irreführend —
   // L1 ist kein ig. Erwerb, sondern eine Einfuhr (EORI statt UID).
   if (currentMode === 3 && isNonEU(countries[0])) {
@@ -12239,12 +12293,14 @@ function renderContextToggles() {
 }
 
 function setDropShip(country) {
+  swissChoice = emptySwissChoice();
   dropShipDest = country || 'DE';
   saveState();
   renderContextToggles();
   renderResult();
 }
 function clearDropShip() {
+  swissChoice = emptySwissChoice();
   dropShipDest = null;
   mode2CustUid = null;
   saveState();
@@ -12710,6 +12766,14 @@ function renderResult() {
 
   // Read output from bridge and write to v4 tab-basis
   const output = simplifyBasisOutput(rc?.innerHTML || '');
+
+  const swiss = swissPlan(getState());
+  if (swiss) {
+    $('tab-basis').innerHTML = output;
+    if (expertMode) renderSwissExpert(swiss);
+    revertVergleichIfHidden();
+    return;
+  }
 
   // Konsignationslager hint
   let extra = '';
@@ -13785,6 +13849,19 @@ function initialScenario() {
   mode2Incoterm = (p.get('inco') ?? saved.mode2Incoterm) === 'ddp' ? 'ddp' : 'dap';
   dropShipDest = mode === 2 ? euCode(p.get('shipTo') ?? saved.dropShipDest) : null;
   mode2CustUid = dropShipDest ? euCode(p.get('customerUid') ?? saved.mode2CustUid) : null;
+  swissChoice = emptySwissChoice();
+  if (swissRoute({mode, countries, dropShipDest})) {
+    const value = p.get('importer') ?? saved.swissImporter;
+    const valid = allowed.includes(transport) && p.getAll('importer').length <= 1;
+    if (valid && ['self','customer','supplier'].includes(value)) swissChoice.swissImporter = value;
+    swissChoice.swissWaiver = swissChoice.swissImporter === 'customer' &&
+      (shared ? p.get('waiver') === '1' : saved.swissWaiver === true);
+    swissChoice.swissConflict = mode === 2 && transport === 'customer' &&
+      (p.get('inco') === 'ddp' || saved.swissConflict === true);
+    importerRole = 'self';
+    mode2Incoterm = 'dap';
+    selectedUidOverride = selectedCUid = null;
+  }
   const enabled = key => p.has(key) ? p.get(key) !== '0' : saved[key] !== false;
   lohnDirekt = enabled('lohnDirekt');
   lohnRueck = enabled('lohnRueck');
@@ -13802,6 +13879,15 @@ function initialScenario() {
 let qcState = { company: 'EPDE', dep: 'DE', dest: 'PL', transport: 'supplier', mode: '3p',
                 q4: ['FR', 'DE', 'NL', 'IT'], mePos: 2, cUid: null,
                 lohnSup: 'FI', lohnCon: 'PL', lohnCus: 'DE', lohnDirect: true, lohnRueck: true, lohnHome: true };
+
+function quickScenario() {
+  const {company, mode, transport, dep, dest, q4, swissImporter, swissWaiver} = qcState;
+  const mePos = mode === '4p' ? qcState.mePos : 2;
+  const countries = mode === '4p' ? q4.slice() : [dep, COMPANIES[company].home, dest];
+  countries[mePos-1] = COMPANIES[company].home;
+  return {company, transport, countries, mePos, mode:mode === '4p' ? 4 : mode === '3p' ? 3 : 5,
+    swissImporter, swissWaiver};
+}
 
 // Länder alphabetisch sortiert (EU-27 + CH + GB)
 const QC_COUNTRIES = EU.slice().sort((a, b) => a.name.localeCompare(b.name, 'de'));
@@ -13822,6 +13908,16 @@ function buildQuickCheck() {
   const vatIds  = co.vatIds;
   const home    = co.home;
   const _myUid  = (country) => vatIds[country] || country;
+
+  const swiss = swissPlan({...quickScenario(), mode:3, mePos:2, countries:[dep,home,dest]});
+  if (swiss) {
+    const box = (type, item) => ({type, title:swiss.title, taxInfo:item?.text || swiss.note,
+      sapCode:item?.code || null, reqs:[]});
+    return {company, home, dep, dest, movingL1:transport === 'supplier',
+      triangle:false, regRisks:[], art36aHint:false,
+      l1:box(swiss.pickup ? 'domestic' : transport === 'supplier' ? 'export' : 'review', swiss.purchase),
+      l2:box(swiss.pickup ? 'export' : swiss.sale?.code ? 'ch-inland' : 'resting', swiss.sale)};
+  }
 
   // ── Dreieck-UID Priorisierung ─────────────────────────────────────────
   // Priorisierung: dest-UID > SI-Fallback (wenn dep=home) > home-UID
@@ -14253,6 +14349,9 @@ function buildQuickCheck4() {
   q4[mePos - 1] = home;
   const [s1, s2, s3, s4] = q4;
   const dep = s1, dest = s4;
+  if (swissRoute({mode:4, countries:q4})) {
+    return {company, home, parties:q4, movingIndex:null, triangle:false, regRisks:[], boxes:[]};
+  }
 
   const ctx = Object.freeze({
     mode: 4, s1, s2, s3, s4, dep, dest,
@@ -14335,6 +14434,11 @@ function renderQuickCheck() {
   if (backBar) backBar.style.display = 'none';
 
   const { company, dep, dest, transport, mode } = qcState;
+  const key = swissKey(quickScenario());
+  if (key !== qcState.swissKey) {
+    Object.assign(qcState, emptySwissChoice(), {swissKey:key});
+  }
+  const swissQuick = swissPlan(quickScenario());
   const comingSoonLabels = { '4p': '4-Parteien-Modus', 'lohn': 'Lohnveredelung' };
 
   // ── Dropdown HTML ─────────────────────────────────────────────────────
@@ -14521,6 +14625,7 @@ function renderQuickCheck() {
 
       <div class="qc-divider"></div>
 
+      ${swissQuick ? renderSwiss(swissQuick, true) : `
       ${!r4.triangle && r4.movingIndex === 0 && r4.triangleReason ? `<div class="qc-hint qc-hint--warn">${r4.triangleReason}</div>` : ''}
       ${reg4}
 
@@ -14533,7 +14638,7 @@ function renderQuickCheck() {
       <div class="qc-hints-box">
         <div class="qc-hints-hdr">ℹ️ Weitere Hinweise</div>
         <ul class="qc-hints-list">${hints4}</ul>
-      </div>`;
+      </div>`}`;
   })();
 
   // ── Lohnveredelung-Body (Mode 'lohn') — rendert aus computeLohn() ──────────
@@ -14676,6 +14781,7 @@ function renderQuickCheck() {
 
       <div class="qc-divider"></div>
 
+      ${swissQuick ? renderSwiss(swissQuick, true) : `
       ${regBannerHtml}
 
       ${isCHInland
@@ -14694,6 +14800,7 @@ function renderQuickCheck() {
         <div class="qc-hints-hdr">ℹ️ Weitere Hinweise</div>
         <ul class="qc-hints-list">${hintsHtml}</ul>
       </div>
+      `}
       `}
       </div>
 
